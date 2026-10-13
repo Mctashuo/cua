@@ -132,6 +132,21 @@ enum GuestClipboardKeyboard {
 }
 
 @MainActor
+enum NativeVMDisplayLayout {
+    static func embed(_ view: VZVirtualMachineView, in container: NSView) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.automaticallyReconfiguresDisplay = true
+        container.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            view.topAnchor.constraint(equalTo: container.topAnchor),
+            view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+    }
+}
+
+@MainActor
 enum NativeFileDrop {
     static func fileURLs(from pasteboard: NSPasteboard) -> [URL] {
         let options: [NSPasteboard.ReadingOptionKey: Any] = [
@@ -407,9 +422,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         let container = NSView(frame: NSRect(origin: .zero, size: initialSize))
 
         let view = NativeVirtualMachineView(frame: container.bounds)
-        view.autoresizingMask = [.width, .height]
-        // Keep fixed scaling until native/VNC dynamic-resolution coexistence is validated.
-        view.automaticallyReconfiguresDisplay = false
+        NativeVMDisplayLayout.embed(view, in: container)
         view.capturesSystemKeys = false
         view.onClipboardShortcut = { [weak self] shortcut in
             guard let self else { return false }
@@ -443,8 +456,6 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             requestFileDrop(urls)
             return true
         }
-        container.addSubview(view)
-
         let overlayView = NSVisualEffectView()
         overlayView.translatesAutoresizingMaskIntoConstraints = false
         overlayView.material = .hudWindow
@@ -484,7 +495,6 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         window.title = "Lume — \(vmName)"
         window.subtitle = "System keys remain with host"
         window.contentView = container
-        window.contentAspectRatio = NSSize(width: resolution.width, height: resolution.height)
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.collectionBehavior.insert(.fullScreenPrimary)
@@ -567,6 +577,18 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         pasteItem.toolTip = "Copy this Mac's clipboard into the VM, then send Command-V"
         pasteItem.target = self
         editMenu.addItem(pasteItem)
+
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        viewItem.submenu = viewMenu
+        mainMenu.addItem(viewItem)
+        let fullScreenItem = NSMenuItem(
+            title: "Enter Full Screen",
+            action: #selector(NSWindow.toggleFullScreen(_:)),
+            keyEquivalent: "f"
+        )
+        fullScreenItem.keyEquivalentModifierMask = [.control, .command]
+        viewMenu.addItem(fullScreenItem)
 
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
@@ -880,6 +902,16 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         machineView?.virtualMachine = nil
         sender.orderOut(nil)
         return false
+    }
+
+    func window(
+        _ window: NSWindow,
+        willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
+    ) -> NSApplication.PresentationOptions {
+        var options = proposedOptions
+        options.remove([.hideMenuBar, .hideDock])
+        options.formUnion([.fullScreen, .autoHideMenuBar, .autoHideDock, .autoHideToolbar])
+        return options
     }
 
     func applicationShouldHandleReopen(
