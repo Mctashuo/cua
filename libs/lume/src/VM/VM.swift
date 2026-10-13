@@ -625,7 +625,10 @@ class VM {
         }
     }
 
-    private func sendGuestClipboardShortcut(_ character: Character) async throws {
+    func sendGuestClipboardShortcut(_ character: Character) async throws {
+        if try displayPresenter?.sendGuestClipboardShortcut(character) == true {
+            return
+        }
         try await vncService.connectInputClient()
         defer { vncService.disconnectInputClient() }
         try await vncService.sendCharWithModifiers(character, modifiers: .command)

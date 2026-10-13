@@ -13,6 +13,14 @@ private final class MockDisplayPresenter: VMDisplayPresenter {
   private(set) var hideCount = 0
   private(set) var lastContext: VMDisplayContext?
   var showError: Error?
+  var acceptsClipboardShortcuts = false
+  private(set) var clipboardShortcuts: [Character] = []
+
+  func sendGuestClipboardShortcut(_ character: Character) throws -> Bool {
+    guard acceptsClipboardShortcuts else { return false }
+    clipboardShortcuts.append(character)
+    return true
+  }
 
   func show(context: VMDisplayContext) async throws {
     showCount += 1
@@ -23,6 +31,36 @@ private final class MockDisplayPresenter: VMDisplayPresenter {
   func hide() {
     hideCount += 1
   }
+}
+
+@MainActor
+@Test("Native clipboard shortcuts bypass the VNC server and retain headless fallback")
+func nativeClipboardShortcutsBypassVNC() async throws {
+  let (root, _, context) = try makeDisplayTestDirectory()
+  defer { try? FileManager.default.removeItem(at: root) }
+  let service = MockVMVirtualizationService()
+  let vnc = MockVNCService(vmDirectory: context.dir)
+  let presenter = MockDisplayPresenter()
+  presenter.acceptsClipboardShortcuts = true
+  let vm = MockVM(
+    vmDirContext: context,
+    virtualizationServiceFactory: { _ in service },
+    vncServiceFactory: { _ in vnc },
+    displayPresenterFactory: { _, _ in presenter }
+  )
+  let runTask = Task { try await vm.run(displayMode: .native, sharedDirectories: [], mount: nil) }
+  try await waitUntil { presenter.showCount == 1 }
+  try await vm.sendGuestClipboardShortcut("c")
+  try await vm.sendGuestClipboardShortcut("v")
+  #expect(presenter.clipboardShortcuts == ["c", "v"])
+  #expect(vnc.inputConnectCount == 0)
+
+  presenter.acceptsClipboardShortcuts = false
+  try await vm.sendGuestClipboardShortcut("c")
+  #expect(vnc.inputConnectCount == 1)
+  #expect(vnc.inputCharacters == ["c"])
+  service.simulateGuestStop()
+  try await runTask.value
 }
 
 private func makeDisplayTestDirectory() throws -> (URL, VMDirectory, VMDirContext) {

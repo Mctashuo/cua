@@ -1,4 +1,5 @@
 import Foundation
+import NIOConcurrencyHelpers
 
 enum RemoteDesktopCopyError: Error, LocalizedError {
     case noFilesSelected
@@ -162,6 +163,99 @@ public final class SystemSSHClient: Sendable {
         self.port = Int(port)
         self.user = user
         self.password = password
+    }
+
+    /// Use the user's OpenSSH keys/agent and known_hosts without prompting for
+    /// the guest account password. Clipboard payloads travel over stdin rather
+    /// than appearing in process arguments.
+    public func executeKeyAuthenticated(
+        command: String,
+        timeout: TimeInterval = 60
+    ) async throws -> SSHResult {
+        let controller = CopyProcessController()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        let process = Process()
+                        process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+                        process.arguments = [
+                            "-T", "-p", "\(self.port)",
+                            "-o", "BatchMode=yes",
+                            "-o", "PasswordAuthentication=no",
+                            "-o", "KbdInteractiveAuthentication=no",
+                            "-o", "StrictHostKeyChecking=yes",
+                            "-o", "LogLevel=ERROR",
+                            "-o", "ConnectTimeout=5",
+                            "-o", "ServerAliveInterval=5",
+                            "-o", "ServerAliveCountMax=2",
+                            "\(self.user)@\(self.host)", "/bin/sh", "-s",
+                        ]
+                        let input = Pipe()
+                        let output = Pipe()
+                        let errors = Pipe()
+                        process.standardInput = input
+                        process.standardOutput = output
+                        process.standardError = errors
+                        // An authentication failure may close stdin while a
+                        // large image is still being written.
+                        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+                        try controller.register(process)
+                        do {
+                            try process.run()
+                        } catch {
+                            try? controller.finish(process)
+                            throw error
+                        }
+                        controller.processDidStart(process)
+                        if timeout > 0 {
+                            controller.scheduleTimeout(
+                                for: process, deadline: Date().addingTimeInterval(timeout))
+                        }
+
+                        let ioGroup = DispatchGroup()
+                        let errorData = NIOLockedValueBox(Data())
+                        ioGroup.enter()
+                        DispatchQueue.global().async {
+                            let data = errors.fileHandleForReading.readDataToEndOfFile()
+                            errorData.withLockedValue { $0 = data }
+                            ioGroup.leave()
+                        }
+                        ioGroup.enter()
+                        DispatchQueue.global().async {
+                            try? input.fileHandleForWriting.write(contentsOf: Data((command + "\n").utf8))
+                            try? input.fileHandleForWriting.close()
+                            ioGroup.leave()
+                        }
+                        // Drain stdout while SSH runs: image data can exceed
+                        // the pipe buffer and otherwise deadlock the process.
+                        let stdout = output.fileHandleForReading.readDataToEndOfFile()
+                        process.waitUntilExit()
+                        ioGroup.wait()
+                        do {
+                            try controller.finish(process)
+                        } catch RemoteDesktopCopyError.timedOut {
+                            throw SSHError.timeout
+                        }
+                        let stderr = String(data: errorData.withLockedValue { $0 }, encoding: .utf8) ?? ""
+                        if process.terminationStatus == 255 {
+                            throw SSHError.connectionFailed(
+                                stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+                        }
+                        continuation.resume(returning: SSHResult(
+                            exitCode: process.terminationStatus,
+                            // osascript's console.log (used for clipboard
+                            // generations) writes to stderr even on success.
+                            output: (String(data: stdout, encoding: .utf8) ?? "") + stderr
+                        ))
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            controller.cancel()
+        }
     }
 
     /// Execute a command on the remote host using system ssh

@@ -10,6 +10,8 @@ final class MockVNCService: VNCService {
     private(set) var clientOpenCount = 0
     private(set) var startCallCount = 0
     private(set) var stopCallCount = 0
+    private(set) var inputConnectCount = 0
+    private(set) var inputCharacters: [Character] = []
     private var _attachedVM: VZVirtualMachine?
     private let vmDirectory: VMDirectory
 
@@ -84,11 +86,11 @@ final class MockVNCService: VNCService {
     }
 
     func sendCharWithModifiers(_ char: Character, modifiers: VNCKeyModifiers) async throws {
-        // No-op for testing
+        inputCharacters.append(char)
     }
 
     func connectInputClient() async throws {
-        // No-op for testing
+        inputConnectCount += 1
     }
 
     func disconnectInputClient() {

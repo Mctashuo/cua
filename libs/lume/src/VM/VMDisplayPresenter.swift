@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import IOKit.hidsystem
 import Virtualization
 
 struct VMDisplayContext {
@@ -39,11 +40,13 @@ struct VMDisplayContext {
 protocol VMDisplayPresenter: AnyObject {
     func show(context: VMDisplayContext) async throws
     func virtualMachineDidStart()
+    func sendGuestClipboardShortcut(_ character: Character) throws -> Bool
     func hide()
 }
 
 extension VMDisplayPresenter {
     func virtualMachineDidStart() {}
+    func sendGuestClipboardShortcut(_ character: Character) throws -> Bool { false }
 }
 
 @MainActor
@@ -73,6 +76,7 @@ final class VNCClientPresenter: VMDisplayPresenter {
 enum VMDisplayPresenterError: LocalizedError {
     case virtualMachineUnavailable
     case applicationSetupFailed
+    case keyboardEventUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -80,6 +84,8 @@ enum VMDisplayPresenterError: LocalizedError {
             return "The native display requires a Virtualization.framework virtual machine."
         case .applicationSetupFailed:
             return "Failed to initialize the native display application."
+        case .keyboardEventUnavailable:
+            return "Could not send the clipboard shortcut to the native VM display."
         }
     }
 }
@@ -87,6 +93,42 @@ enum VMDisplayPresenterError: LocalizedError {
 private enum NativeClipboardShortcut {
     case copy
     case paste
+}
+
+@MainActor
+enum GuestClipboardKeyboard {
+    static func events(for character: Character, windowNumber: Int) throws -> [NSEvent] {
+        let keyCode: UInt16
+        switch character {
+        case "c": keyCode = 8
+        case "v": keyCode = 9
+        default: throw VMDisplayPresenterError.keyboardEventUnavailable
+        }
+        let key = String(character)
+        // Virtualization distinguishes left and right modifier keys. The generic
+        // Command flag alone does not press either guest Command key.
+        let commandFlags = NSEvent.ModifierFlags.command.union(
+            NSEvent.ModifierFlags(rawValue: UInt(NX_DEVICELCMDKEYMASK))
+        )
+        let specifications: [(NSEvent.EventType, NSEvent.ModifierFlags, UInt16, String)] = [
+            (.flagsChanged, commandFlags, 55, ""),
+            (.keyDown, commandFlags, keyCode, key),
+            (.keyUp, commandFlags, keyCode, key),
+            (.flagsChanged, [], 55, ""),
+        ]
+        return try specifications.map { type, flags, code, characters in
+            guard let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: code
+            ) else {
+                throw VMDisplayPresenterError.keyboardEventUnavailable
+            }
+            return event
+        }
+    }
 }
 
 @MainActor
@@ -139,6 +181,25 @@ private final class NativeVirtualMachineView: VZVirtualMachineView {
             }
         }
         super.keyDown(with: event)
+    }
+
+    func sendGuestClipboardShortcut(_ character: Character) throws {
+        guard let window, virtualMachine != nil else {
+            throw VMDisplayPresenterError.virtualMachineUnavailable
+        }
+        window.makeFirstResponder(self)
+        for event in try GuestClipboardKeyboard.events(
+            for: character, windowNumber: window.windowNumber
+        ) {
+            // Deliver to Virtualization's view directly. Calling our override
+            // would recursively start another host clipboard operation.
+            switch event.type {
+            case .flagsChanged: super.flagsChanged(with: event)
+            case .keyDown: super.keyDown(with: event)
+            case .keyUp: super.keyUp(with: event)
+            default: break
+            }
+        }
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -225,6 +286,14 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var captureSystemKeysToolbarItem: NSToolbarItem?
     private var showWindowItem: NSMenuItem?
     private var ownsApplicationRunLoop = false
+
+    func sendGuestClipboardShortcut(_ character: Character) throws -> Bool {
+        guard let machineView else {
+            throw VMDisplayPresenterError.virtualMachineUnavailable
+        }
+        try machineView.sendGuestClipboardShortcut(character)
+        return true
+    }
 
     func show(context: VMDisplayContext) async throws {
         guard let virtualMachine = context.virtualMachine else {

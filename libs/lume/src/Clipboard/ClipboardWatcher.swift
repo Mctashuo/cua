@@ -64,7 +64,7 @@ public actor ClipboardWatcher {
     private var lastVMChangeCount: Int?
 
     // Cached SSH client to avoid reconnecting every poll cycle.
-    private var cachedSSHClient: SSHClient?
+    private var cachedSSHClient: SystemSSHClient?
     private var cachedIPAddress: String?
     private var sshCommandInProgress = false
     private var manualTransferInProgress = false
@@ -488,7 +488,7 @@ public actor ClipboardWatcher {
                 throw ClipboardSyncError.unavailable
             }
             do {
-                let result = try await sshClient.execute(command: command, timeout: timeout)
+                let result = try await sshClient.executeKeyAuthenticated(command: command, timeout: timeout)
                 try Task.checkCancellation()
                 return result
             } catch is CancellationError {
@@ -542,7 +542,7 @@ public actor ClipboardWatcher {
         lastLoggedError = nil
     }
 
-    private func getSSHClient() async -> SSHClient? {
+    private func getSSHClient() async -> SystemSSHClient? {
         if let cachedSSHClient, cachedIPAddress != nil {
             return cachedSSHClient
         }
@@ -562,7 +562,7 @@ public actor ClipboardWatcher {
                     let controller = LumeController()
                     return try controller.getDetails(name: vmName, storage: storage)
                 }
-                guard vmDetails.status == "running", vmDetails.sshAvailable == true else {
+                guard vmDetails.status == "running" else {
                     return nil
                 }
                 ipAddress = vmDetails.ipAddress
@@ -572,12 +572,10 @@ public actor ClipboardWatcher {
                 return nil
             }
 
-            let client = SSHClient(
+            let client = SystemSSHClient(
                 host: ipAddress,
                 port: 22,
-                user: "lume",
-                password: "lume",
-                connectTimeout: 5
+                user: "lume"
             )
             cachedSSHClient = client
             cachedIPAddress = ipAddress
