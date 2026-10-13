@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.2 (local build, 2026-10-13)
+
+### Bug Fixes
+
+* **lume:** use the host's SSH keys for clipboard transfers and deliver native copy/paste shortcuts without a VNC input connection (`6599a46`).
+* **lume:** fill the native fullscreen display, resize the guest with the window, and auto-hide host controls (`5a91246`).
+
 ## [0.6.1](https://github.com/trycua/cua/compare/lume-v0.6.0...lume-v0.6.1) (2026-10-04)
 
 
