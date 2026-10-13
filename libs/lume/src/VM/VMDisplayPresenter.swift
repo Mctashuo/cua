@@ -90,9 +90,20 @@ enum VMDisplayPresenterError: LocalizedError {
     }
 }
 
-private enum NativeClipboardShortcut {
+enum NativeClipboardShortcut {
     case copy
     case paste
+
+    static func matching(_ event: NSEvent) -> Self? {
+        guard !event.isARepeat,
+            event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
+        else { return nil }
+        switch event.keyCode {
+        case 8: return .copy
+        case 9: return .paste
+        default: return nil
+        }
+    }
 }
 
 @MainActor
@@ -163,6 +174,7 @@ enum NativeFileDrop {
 @MainActor
 private final class NativeVirtualMachineView: VZVirtualMachineView {
     var onClipboardShortcut: ((NativeClipboardShortcut) -> Bool)?
+    var onKeyboardFocusLost: (() -> Void)?
     var onFileDragEntered: (() -> Void)?
     var canAcceptFileDrop: (() -> Bool)?
     var onFileDrop: (([URL]) -> Bool)?
@@ -180,22 +192,27 @@ private final class NativeVirtualMachineView: VZVirtualMachineView {
     }
 
     override func keyDown(with event: NSEvent) {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if !event.isARepeat, modifiers.contains(.command) {
-            let shortcut: NativeClipboardShortcut?
-            switch event.keyCode {
-            case 8:
-                shortcut = .copy
-            case 9:
-                shortcut = .paste
-            default:
-                shortcut = nil
-            }
-            if let shortcut, onClipboardShortcut?(shortcut) == true {
-                return
-            }
+        if let shortcut = NativeClipboardShortcut.matching(event),
+            onClipboardShortcut?(shortcut) == true {
+            return
         }
         super.keyDown(with: event)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { onKeyboardFocusLost?() }
+        return resigned
+    }
+
+    func deliverCapturedKey(_ event: NSEvent) {
+        // Bypass host menus and clipboard synchronization while captured.
+        switch event.type {
+        case .keyDown: super.keyDown(with: event)
+        case .keyUp: super.keyUp(with: event)
+        case .flagsChanged: super.flagsChanged(with: event)
+        default: break
+        }
     }
 
     func sendGuestClipboardShortcut(_ character: Character) throws {
@@ -301,6 +318,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var captureSystemKeysToolbarItem: NSToolbarItem?
     private var showWindowItem: NSMenuItem?
     private var ownsApplicationRunLoop = false
+    private let keyboardCapture = NativeKeyboardCapture()
 
     func sendGuestClipboardShortcut(_ character: Character) throws -> Bool {
         guard let machineView else {
@@ -356,6 +374,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func hide() {
+        releaseKeyboardCapture()
+        machineView?.onKeyboardFocusLost = nil
         overlayTask?.cancel()
         overlayTask = nil
         fileDropTask?.cancel()
@@ -424,6 +444,19 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         let view = NativeVirtualMachineView(frame: container.bounds)
         NativeVMDisplayLayout.embed(view, in: container)
         view.capturesSystemKeys = false
+        view.onKeyboardFocusLost = { [weak self] in self?.releaseKeyboardCapture() }
+        keyboardCapture.hasFocus = { [weak self, weak view] in
+            guard let self, let view, let window = self.window else { return false }
+            return NSApplication.shared.isActive && window.isKeyWindow
+                && window.firstResponder === view && window.attachedSheet == nil
+                && NSApplication.shared.modalWindow == nil && view.virtualMachine != nil
+                && RunLoop.current.currentMode != .eventTracking
+        }
+        keyboardCapture.deliver = { [weak view] event in view?.deliverCapturedKey(event) }
+        keyboardCapture.didStop = { [weak self] message in
+            self?.updateKeyboardCaptureUI()
+            self?.showOverlay(message)
+        }
         view.onClipboardShortcut = { [weak self] shortcut in
             guard let self else { return false }
             switch shortcut {
@@ -823,19 +856,47 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     @objc private func toggleSystemKeyCapture(_ sender: Any?) {
-        let shouldCapture = !(machineView?.capturesSystemKeys ?? false)
-        machineView?.capturesSystemKeys = shouldCapture
-        captureSystemKeysItem?.state = shouldCapture ? .on : .off
-        captureSystemKeysToolbarItem?.label = shouldCapture ? "Release Keys" : "Capture Keys"
-        captureSystemKeysToolbarItem?.toolTip = shouldCapture
-            ? "Return system shortcuts to the host (⇧⌘K)"
-            : "Send system shortcuts to the VM (⇧⌘K)"
-        window?.subtitle = shouldCapture
-            ? "System keys captured — ⇧⌘K to release"
-            : "System keys remain with host"
-        showOverlay(shouldCapture ? "Keyboard capture enabled" : "Keyboard capture disabled")
-        window?.makeFirstResponder(machineView)
+        if keyboardCapture.isActive {
+            releaseKeyboardCapture()
+            showOverlay("Keyboard capture disabled")
+            return
+        }
+        guard let machineView, machineView.virtualMachine != nil,
+            window?.makeFirstResponder(machineView) == true else { return }
+        do {
+            try keyboardCapture.start()
+            updateKeyboardCaptureUI()
+            showOverlay("Keyboard capture enabled — ⇧⌘K to release")
+        } catch {
+            updateKeyboardCaptureUI()
+            let alert = NSAlert()
+            alert.messageText = "Keyboard capture unavailable"
+            alert.informativeText = error.localizedDescription
+            if let window { alert.beginSheetModal(for: window) }
+        }
     }
+
+    private func releaseKeyboardCapture() {
+        keyboardCapture.stop()
+        updateKeyboardCaptureUI()
+    }
+
+    private func updateKeyboardCaptureUI() {
+        let captured = keyboardCapture.isActive
+        machineView?.capturesSystemKeys = captured
+        captureSystemKeysItem?.state = captured ? .on : .off
+        captureSystemKeysToolbarItem?.label = captured ? "Release Keys" : "Capture Keys"
+        captureSystemKeysToolbarItem?.toolTip = captured
+            ? "Return keyboard shortcuts to the host (⇧⌘K)"
+            : "Capture keyboard shortcuts for the VM (⇧⌘K; requires Accessibility access)"
+        window?.subtitle = captured
+            ? "Keyboard captured — ⇧⌘K to release"
+            : "System keys remain with host"
+    }
+
+    func windowDidResignKey(_ notification: Notification) { releaseKeyboardCapture() }
+    func windowWillBeginSheet(_ notification: Notification) { releaseKeyboardCapture() }
+    func applicationDidResignActive(_ notification: Notification) { releaseKeyboardCapture() }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [.lumeCopy, .lumePaste, .lumeShareFolder, .flexibleSpace, .lumeCaptureKeys]
@@ -887,7 +948,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         case .lumeCaptureKeys:
             item.label = "Capture Keys"
             item.paletteLabel = "Capture System Keys"
-            item.toolTip = "Send system shortcuts to the VM (⇧⌘K)"
+            item.toolTip = "Capture keyboard shortcuts for the VM (⇧⌘K; requires Accessibility access)"
             item.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "Capture Keys")
             item.target = self
             item.action = #selector(toggleSystemKeyCapture(_:))
@@ -899,6 +960,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        releaseKeyboardCapture()
         machineView?.virtualMachine = nil
         sender.orderOut(nil)
         return false
@@ -926,6 +988,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        releaseKeyboardCapture()
         // The guest lifecycle remains authoritative. A Dock Quit request hides the viewer.
         machineView?.virtualMachine = nil
         window?.orderOut(nil)

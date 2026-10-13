@@ -68,3 +68,33 @@ The guest should report `lume`, accept SSH with the default `lume` password,
 and boot without Setup Assistant. Tahoe is the currently verified preset;
 Sequoia's remaining Accessibility-step issue is tracked in
 [#2155](https://github.com/trycua/cua/issues/2155).
+
+
+## Native keyboard capture verification
+
+The native viewer's **Capture Keys** action requires macOS Accessibility access
+for the running Lume application. Capture forwards ordinary keyboard events
+directly to the guest, including Command-C/V; host clipboard transfer remains
+available through the toolbar. Command-Shift-K is reserved to release capture.
+Capture also releases on focus loss, sheets, window closure, or event-tap failure.
+It does not promise exclusive access to media keys, protected system input, or
+input intercepted by a lower-level keyboard remapper.
+
+Run `swift test` for hermetic routing, modifier, and release tests. These tests do
+not install an event tap or send input to the desktop. For manual verification,
+use a disposable VM started by the candidate build with `--display native`:
+
+1. With capture off, verify the host Lark Command-Shift-A shortcut works.
+2. Enable capture. If permission is missing, verify capture stays off and the
+   permission guidance appears. Grant access yourself, then retry.
+3. In guest Finder, press Command-Shift-A. Verify the guest Applications folder
+   opens and the host Lark screenshot interface does not. Also check Command-Tab,
+   Command-C/V, Command-Shift-V, key repeat, and both left/right modifier keys.
+4. Release with Command-Shift-K. Verify the host Lark shortcut works again.
+5. Repeat capture while holding a key, then click another host window. Verify
+   capture turns off, guest keys are released, and host typing works normally.
+   Repeat with the Share Folder sheet and with viewer closure/reopening.
+
+Record the candidate commit/build, macOS and Lark versions, permission state,
+and both guest delivery and absence of host shortcut activation. A passing unit
+test alone does not establish suppression of another application's global hotkey.
