@@ -68,3 +68,17 @@ The guest should report `lume`, accept SSH with the default `lume` password,
 and boot without Setup Assistant. Tahoe is the currently verified preset;
 Sequoia's remaining Accessibility-step issue is tracked in
 [#2155](https://github.com/trycua/cua/issues/2155).
+
+## Native fullscreen verification
+
+The native viewer uses borderless fullscreen in the current desktop Space to
+cover the entire display, including the menu bar strip on notched MacBooks.
+The physical camera housing can obscure guest content at the top center.
+Control-Command-F or **View → Exit Full Screen** restores the window and toolbar;
+moving the pointer to the top edge reveals the host menu bar.
+
+Run `swift test` for content geometry and restoration coverage. On an unlocked
+Mac, also verify the green button and Control-Command-F enter and exit fullscreen
+on both built-in and external displays. Check that guest content reaches the top
+edge on both sides of the notch, the host menu can be revealed, keyboard input
+still reaches the guest, and closing or hiding the viewer restores host controls.

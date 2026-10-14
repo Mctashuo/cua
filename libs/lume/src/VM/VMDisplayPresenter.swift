@@ -486,7 +486,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             overlayLabel.centerYAnchor.constraint(equalTo: overlayView.centerYAnchor),
         ])
 
-        let window = NSWindow(
+        let window = NativeVMDisplayWindow(
             contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
@@ -902,16 +902,6 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         machineView?.virtualMachine = nil
         sender.orderOut(nil)
         return false
-    }
-
-    func window(
-        _ window: NSWindow,
-        willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
-    ) -> NSApplication.PresentationOptions {
-        var options = proposedOptions
-        options.remove([.hideMenuBar, .hideDock])
-        options.formUnion([.fullScreen, .autoHideMenuBar, .autoHideDock, .autoHideToolbar])
-        return options
     }
 
     func applicationShouldHandleReopen(
