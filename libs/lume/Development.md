@@ -76,6 +76,7 @@ cover the entire display, including the menu bar strip on notched MacBooks.
 The physical camera housing can obscure guest content at the top center.
 Control-Command-F or **View → Exit Full Screen** restores the window and toolbar;
 moving the pointer to the top edge reveals the host menu bar.
+When keyboard capture is active, release it with Command-Shift-K first.
 
 Run `swift test` for content geometry and restoration coverage. On an unlocked
 Mac, also verify the green button and Control-Command-F enter and exit fullscreen
