@@ -172,8 +172,8 @@ enum NativeFileDrop {
 }
 
 @MainActor
-private final class NativeVirtualMachineView: VZVirtualMachineView {
-    var onClipboardShortcut: ((NativeClipboardShortcut) -> Bool)?
+final class NativeVirtualMachineView: VZVirtualMachineView {
+    fileprivate var onClipboardShortcut: ((NativeClipboardShortcut) -> Bool)?
     var onKeyboardFocusLost: (() -> Void)?
     var onFileDragEntered: (() -> Void)?
     var canAcceptFileDrop: (() -> Bool)?
@@ -192,11 +192,28 @@ private final class NativeVirtualMachineView: VZVirtualMachineView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if handleFullScreenShortcut(event) { return }
         if let shortcut = NativeClipboardShortcut.matching(event),
             onClipboardShortcut?(shortcut) == true {
             return
         }
         super.keyDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleFullScreenShortcut(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    private func handleFullScreenShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.keyCode == 3,
+            event.modifierFlags.intersection([.command, .control, .option, .shift])
+                == [.command, .control], let window
+        else { return false }
+        // Virtualization can consume key equivalents before the host menu sees
+        // them. Keep the fullscreen escape available without forwarding it.
+        if !event.isARepeat { window.toggleFullScreen(nil) }
+        return true
     }
 
     override func resignFirstResponder() -> Bool {

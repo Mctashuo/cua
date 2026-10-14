@@ -5,6 +5,75 @@ import Virtualization
 @testable import lume
 
 @MainActor
+private final class FullscreenShortcutWindow: NSWindow {
+    var toggleCount = 0
+    override func toggleFullScreen(_ sender: Any?) { toggleCount += 1 }
+}
+
+@MainActor
+@Test("The VM view reserves Control-Command-F for its host window and consumes repeats")
+func nativeVMFullScreenShortcut() throws {
+    let window = FullscreenShortcutWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+        styleMask: [.titled], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let view = NativeVirtualMachineView(frame: window.contentView!.bounds)
+    window.contentView = view
+    let event = try #require(
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.control, .command],
+            timestamp: 1, windowNumber: window.windowNumber, context: nil,
+            characters: "f", charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3))
+    let repeated = try #require(
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.control, .command],
+            timestamp: 2, windowNumber: window.windowNumber, context: nil,
+            characters: "f", charactersIgnoringModifiers: "f", isARepeat: true, keyCode: 3))
+
+    #expect(view.performKeyEquivalent(with: event))
+    #expect(window.toggleCount == 1)
+    #expect(view.performKeyEquivalent(with: repeated))
+    view.keyDown(with: repeated)
+    #expect(window.toggleCount == 1)
+    view.keyDown(with: event)
+    #expect(window.toggleCount == 2)
+}
+
+@MainActor
+@Test("Other guest keys and modifier combinations do not toggle host fullscreen")
+func nativeVMFullScreenShortcutDoesNotStealGuestKeys() throws {
+    let window = FullscreenShortcutWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+        styleMask: [.titled], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let view = NativeVirtualMachineView(frame: window.contentView!.bounds)
+    window.contentView = view
+    for flags: NSEvent.ModifierFlags in [
+        [], .command, .control, [.command, .control, .shift],
+        [.command, .control, .option],
+    ] {
+        let event = try #require(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: 1, windowNumber: window.windowNumber, context: nil,
+                characters: "f", charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3))
+        _ = view.performKeyEquivalent(with: event)
+        view.keyDown(with: event)
+        #expect(window.toggleCount == 0)
+    }
+    let otherKey = try #require(
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command, .control],
+            timestamp: 1, windowNumber: window.windowNumber, context: nil,
+            characters: "h", charactersIgnoringModifiers: "h", isARepeat: false, keyCode: 4))
+    _ = view.performKeyEquivalent(with: otherKey)
+    view.keyDown(with: otherKey)
+    #expect(window.toggleCount == 0)
+}
+
+@MainActor
 @Test("Native VM display fills its content area when growing and shrinking")
 func nativeVMDisplayFillsResizedContent() {
     let container = NSView(frame: NSRect(x: 0, y: 0, width: 1024, height: 768))
