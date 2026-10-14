@@ -69,7 +69,6 @@ and boot without Setup Assistant. Tahoe is the currently verified preset;
 Sequoia's remaining Accessibility-step issue is tracked in
 [#2155](https://github.com/trycua/cua/issues/2155).
 
-
 ## Native keyboard capture verification
 
 The native viewer's **Capture Keys** action requires macOS Accessibility access
@@ -98,3 +97,17 @@ use a disposable VM started by the candidate build with `--display native`:
 Record the candidate commit/build, macOS and Lark versions, permission state,
 and both guest delivery and absence of host shortcut activation. A passing unit
 test alone does not establish suppression of another application's global hotkey.
+
+## Native fullscreen verification
+
+The native viewer uses borderless fullscreen in the current desktop Space to
+cover the entire display, including the menu bar strip on notched MacBooks.
+The physical camera housing can obscure guest content at the top center.
+Control-Command-F or **View → Exit Full Screen** restores the window and toolbar;
+moving the pointer to the top edge reveals the host menu bar.
+
+Run `swift test` for content geometry and restoration coverage. On an unlocked
+Mac, also verify the green button and Control-Command-F enter and exit fullscreen
+on both built-in and external displays. Check that guest content reaches the top
+edge on both sides of the notch, the host menu can be revealed, keyboard input
+still reaches the guest, and closing or hiding the viewer restores host controls.
