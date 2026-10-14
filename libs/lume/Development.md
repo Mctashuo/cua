@@ -100,15 +100,22 @@ test alone does not establish suppression of another application's global hotkey
 
 ## Native fullscreen verification
 
-The native viewer uses borderless fullscreen in the current desktop Space to
-cover the entire display, including the menu bar strip on notched MacBooks.
-The physical camera housing can obscure guest content at the top center.
+When the saved VM resolution matches the selected screen's full backing-pixel
+size, the native viewer uses borderless fullscreen in the current desktop Space
+to cover the entire display, including the menu bar strip on notched MacBooks.
+The physical camera housing can obscure guest content at the top center. Other
+resolutions use standard macOS fullscreen in a new desktop Space. For example,
+on a 3456 × 2234 display, a saved 3456 × 2168 resolution uses a fullscreen Space.
+Window resizing can still change the guest's live resolution; it does not change
+which fullscreen mode the saved resolution selects.
 Control-Command-F or **View → Exit Full Screen** restores the window and toolbar;
 moving the pointer to the top edge reveals the host menu bar.
 When keyboard capture is active, release it with Command-Shift-K first.
 
 Run `swift test` for content geometry and restoration coverage. On an unlocked
 Mac, also verify the green button and Control-Command-F enter and exit fullscreen
-on both built-in and external displays. Check that guest content reaches the top
+on both built-in and external displays, with matching and nonmatching saved
+resolutions. Verify only matching resolutions stay in the current Space. Check
+that borderless fullscreen guest content reaches the top
 edge on both sides of the notch, the host menu can be revealed, keyboard input
 still reaches the guest, and closing or hiding the viewer restores host controls.

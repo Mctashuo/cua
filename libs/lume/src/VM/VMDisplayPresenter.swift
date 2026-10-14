@@ -542,6 +542,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             backing: .buffered,
             defer: false
         )
+        window.configuredDisplaySizeInPixels = NSSize(
+            width: resolution.width, height: resolution.height)
         window.title = "Lume — \(vmName)"
         window.subtitle = "System keys remain with host"
         window.contentView = container
@@ -981,6 +983,16 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         machineView?.virtualMachine = nil
         sender.orderOut(nil)
         return false
+    }
+
+    func window(
+        _ window: NSWindow,
+        willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
+    ) -> NSApplication.PresentationOptions {
+        var options = proposedOptions
+        options.remove([.hideMenuBar, .hideDock])
+        options.formUnion([.fullScreen, .autoHideMenuBar, .autoHideDock, .autoHideToolbar])
+        return options
     }
 
     func applicationShouldHandleReopen(
