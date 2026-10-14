@@ -4,6 +4,13 @@ import AppKit
 /// housing. A borderless window can use the entire screen, including that strip.
 @MainActor
 struct NativeVMFullscreenLayout {
+    static func usesEntireDisplay(
+        configuredSizeInPixels: NSSize?, screenSizeInPixels: NSSize
+    ) -> Bool {
+        guard let configuredSizeInPixels else { return false }
+        return configuredSizeInPixels == screenSizeInPixels
+    }
+
     let frame: NSRect
     let styleMask: NSWindow.StyleMask
     let toolbar: NSToolbar?
@@ -51,10 +58,14 @@ struct NativeVMFullscreenLayout {
 
 @MainActor
 final class NativeVMDisplayWindow: NSWindow {
+    // Use the saved VM resolution, not the view size that changes while resizing.
+    var configuredDisplaySizeInPixels: NSSize?
     private var windowedLayout: NativeVMFullscreenLayout?
     private var windowedPresentationOptions: NSApplication.PresentationOptions?
 
-    var isDisplayFullScreen: Bool { windowedLayout != nil }
+    var isDisplayFullScreen: Bool {
+        windowedLayout != nil || styleMask.contains(.fullScreen)
+    }
 
     // Borderless windows must explicitly remain eligible for keyboard focus.
     override var canBecomeKey: Bool { true }
@@ -62,9 +73,13 @@ final class NativeVMDisplayWindow: NSWindow {
 
     override func toggleFullScreen(_ sender: Any?) {
         let responder = firstResponder
-        if isDisplayFullScreen {
+        if windowedLayout != nil {
             exitDisplayFullScreen()
-        } else if let screen {
+        } else if !styleMask.contains(.fullScreen), let screen,
+            NativeVMFullscreenLayout.usesEntireDisplay(
+                configuredSizeInPixels: configuredDisplaySizeInPixels,
+                screenSizeInPixels: screen.convertRectToBacking(screen.frame).size)
+        {
             let application = NSApplication.shared
             let layout = NativeVMFullscreenLayout(window: self)
             windowedLayout = layout
@@ -78,6 +93,10 @@ final class NativeVMDisplayWindow: NSWindow {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(updateFullScreenFrame),
                 name: NSWindow.didChangeScreenNotification, object: self)
+        } else {
+            // AppKit creates a fullscreen Space and handles its native exit.
+            super.toggleFullScreen(sender)
+            return
         }
         makeFirstResponder(responder)
     }

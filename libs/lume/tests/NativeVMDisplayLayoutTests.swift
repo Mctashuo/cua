@@ -5,6 +5,43 @@ import Virtualization
 @testable import lume
 
 @MainActor
+@Test("Only a saved resolution matching the selected display uses borderless fullscreen")
+func nativeVMFullScreenModeSelection() {
+    let retinaDisplay = NSSize(width: 3456, height: 2234)
+    let externalDisplay = NSSize(width: 3840, height: 2160)
+    let scaledDisplay = NSSize(width: 5120, height: 2880)
+    for (configuredSize, screenSize, expected) in [
+        (Optional(retinaDisplay), retinaDisplay, true),
+        (NSSize(width: 3456, height: 2168), retinaDisplay, false),
+        (NSSize(width: 1728, height: 1117), retinaDisplay, false),
+        (externalDisplay, externalDisplay, true),
+        (retinaDisplay, externalDisplay, false),
+        (scaledDisplay, scaledDisplay, true),
+        (nil, retinaDisplay, false),
+    ] {
+        #expect(
+            NativeVMFullscreenLayout.usesEntireDisplay(
+                configuredSizeInPixels: configuredSize, screenSizeInPixels: screenSize) == expected)
+    }
+}
+
+@MainActor
+@Test("Native fullscreen Spaces auto-hide the host toolbar and use valid presentation options")
+func nativeVMFullScreenSpacePresentation() {
+    let presenter = NativeVMDisplayPresenter()
+    let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+        styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let options = presenter.window(
+        window, willUseFullScreenPresentationOptions: [.fullScreen, .hideDock, .hideMenuBar])
+    #expect(options.contains([.fullScreen, .autoHideToolbar, .autoHideMenuBar, .autoHideDock]))
+    #expect(!options.contains(.hideMenuBar))
+    #expect(!options.contains(.hideDock))
+}
+
+@MainActor
 private final class FullscreenShortcutWindow: NSWindow {
     var toggleCount = 0
     override func toggleFullScreen(_ sender: Any?) { toggleCount += 1 }
