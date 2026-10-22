@@ -60,6 +60,7 @@ struct NativeVMFullscreenLayout {
 final class NativeVMDisplayWindow: NSWindow {
     // Use the saved VM resolution, not the view size that changes while resizing.
     var configuredDisplaySizeInPixels: NSSize?
+    var onFullScreenChanged: (() -> Void)?
     private var windowedLayout: NativeVMFullscreenLayout?
     private var windowedPresentationOptions: NSApplication.PresentationOptions?
 
@@ -99,6 +100,7 @@ final class NativeVMDisplayWindow: NSWindow {
             return
         }
         makeFirstResponder(responder)
+        if windowedLayout != nil { onFullScreenChanged?() }
     }
 
     func exitDisplayFullScreen() {
@@ -113,6 +115,7 @@ final class NativeVMDisplayWindow: NSWindow {
             NSApplication.shared.presentationOptions = windowedPresentationOptions
         }
         windowedPresentationOptions = nil
+        onFullScreenChanged?()
     }
 
     @objc private func updateFullScreenFrame(_ notification: Notification) {

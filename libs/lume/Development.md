@@ -75,7 +75,13 @@ The native viewer's **Capture Keys** action requires macOS Accessibility access
 for the running Lume application. Capture forwards ordinary keyboard events
 directly to the guest, including Command-C/V; host clipboard transfer remains
 available through the toolbar. Command-Shift-K is reserved to release capture.
-Capture also releases on focus loss, sheets, window closure, or event-tap failure.
+Both native fullscreen modes automatically capture keys when the guest viewer
+gains focus, including when entering fullscreen or switching back from another
+app or Space. Automatic capture uses existing Accessibility access without
+prompting; use **Capture Keys** to grant missing access. Releasing capture keeps
+it off until you switch away and back, reenter fullscreen, or select **Capture
+Keys**. Capture also releases on focus loss, sheets, leaving fullscreen, window
+closure, or event-tap failure.
 It does not promise exclusive access to media keys, protected system input, or
 input intercepted by a lower-level keyboard remapper.
 
@@ -93,6 +99,15 @@ use a disposable VM started by the candidate build with `--display native`:
 5. Repeat capture while holding a key, then click another host window. Verify
    capture turns off, guest keys are released, and host typing works normally.
    Repeat with the Share Folder sheet and with viewer closure/reopening.
+6. Enter each native fullscreen mode. Verify keys capture automatically, release
+   when switching to another app or Space, and capture again when returning.
+   Repeat with the viewer already key when its app activates and with its app
+   already active when the viewer becomes key. Release with Command-Shift-K and
+   verify capture stays off until switching away and back or reentering fullscreen.
+7. Leave fullscreen and verify capture releases. In windowed mode, verify focus
+   alone does not capture keys and **Capture Keys** still works manually. With
+   Accessibility access denied, verify fullscreen activation keeps capture off
+   and shows guidance without opening a permission prompt.
 
 Record the candidate commit/build, macOS and Lark versions, permission state,
 and both guest delivery and absence of host shortcut activation. A passing unit

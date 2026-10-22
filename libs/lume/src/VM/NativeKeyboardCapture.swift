@@ -2,6 +2,22 @@ import AppKit
 @preconcurrency import ApplicationServices
 import IOKit.hidsystem
 
+/// Capture once per focused fullscreen visit. Duplicate AppKit notifications
+/// must not undo the user's release shortcut or retry an interrupted event tap.
+struct NativeKeyboardCaptureFocus {
+    private var wasFocusedFullScreen = false
+
+    mutating func update(isFullScreen: Bool, hasFocus: Bool) -> Bool {
+        let isFocusedFullScreen = isFullScreen && hasFocus
+        defer { wasFocusedFullScreen = isFocusedFullScreen }
+        return isFocusedFullScreen && !wasFocusedFullScreen
+    }
+
+    mutating func reset() {
+        wasFocusedFullScreen = false
+    }
+}
+
 /// A capture session owns only events delivered to its guest. It never posts input
 /// back into the host event stream (which would trigger global shortcuts again).
 @MainActor
@@ -162,11 +178,18 @@ final class NativeKeyboardCapture {
     var didStop: (String) -> Void = { _ in }
     var isActive: Bool { session?.isActive == true }
 
-    func start() throws {
+    func start(promptForAccessibility: Bool = true) throws {
         guard !isActive else { return }
-        // Request only in response to the user's explicit Capture Keys action.
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-        guard AXIsProcessTrustedWithOptions(options as CFDictionary) else {
+        // Automatic capture checks existing access silently. Only the explicit
+        // Capture Keys action may ask macOS to show its permission prompt.
+        let trusted: Bool
+        if promptForAccessibility {
+            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+            trusted = AXIsProcessTrustedWithOptions(options as CFDictionary)
+        } else {
+            trusted = AXIsProcessTrusted()
+        }
+        guard trusted else {
             throw CaptureError.accessibilityRequired
         }
         let mask = [CGEventType.keyDown, .keyUp, .flagsChanged].reduce(CGEventMask(0)) {

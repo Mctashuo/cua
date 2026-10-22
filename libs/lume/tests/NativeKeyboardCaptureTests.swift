@@ -24,6 +24,58 @@ private let rightCommand = NSEvent.ModifierFlags.command.union(
 private let leftShift = NSEvent.ModifierFlags.shift.union(
     NSEvent.ModifierFlags(rawValue: UInt(NX_DEVICELSHIFTKEYMASK)))
 
+@Test("Automatic keyboard capture follows fullscreen focus and rearms on the next visit")
+func keyboardAutomaticCaptureFocus() {
+    var focus = NativeKeyboardCaptureFocus()
+    let visits: [(isFullScreen: Bool, hasFocus: Bool)] = [
+        (false, true),   // Windowed focus stays manual.
+        (true, false),   // Fullscreen in the background.
+        (true, true),    // Switch to fullscreen.
+        (true, true),    // Duplicate activation notification.
+        (true, false),   // Switch away without leaving fullscreen.
+        (true, true),    // Switch back to the same viewer.
+        (false, true),   // Exit fullscreen.
+        (true, true),    // Enter fullscreen while already focused.
+    ]
+    let starts = visits.map { focus.update(isFullScreen: $0.isFullScreen, hasFocus: $0.hasFocus) }
+    #expect(starts == [false, false, true, false, false, true, false, true])
+}
+
+@MainActor
+@Test("Automatic keyboard capture respects the release shortcut until focus changes")
+func keyboardAutomaticCaptureRelease() throws {
+    var focus = NativeKeyboardCaptureFocus()
+    let startsInitially = focus.update(isFullScreen: true, hasFocus: true)
+    #expect(startsInitially)
+    let session = NativeKeyboardCaptureSession { _ in }
+    let release = try capturedEvent(.keyDown, code: 40, flags: leftCommand.union(leftShift))
+    #expect(session.handle(release) == .release)
+    #expect(!session.isActive)
+    // App and key-window notifications can describe the same activation.
+    // Neither a duplicate notification nor a queued focus callback recaptures.
+    let duplicateStarts = (0..<2).map { _ in focus.update(isFullScreen: true, hasFocus: true) }
+    #expect(duplicateStarts == [false, false])
+    focus.reset()
+    let startsOnReturn = focus.update(isFullScreen: true, hasFocus: true)
+    #expect(startsOnReturn)
+}
+
+@Test("Failed automatic capture retries only after leaving and regaining guest focus")
+func keyboardAutomaticCaptureRetry() {
+    var focus = NativeKeyboardCaptureFocus()
+    let firstAttempt = focus.update(isFullScreen: true, hasFocus: true)
+    #expect(firstAttempt)
+    // An unsuccessful start still counts as an attempt for this focus visit.
+    let retriesInPlace = focus.update(isFullScreen: true, hasFocus: true)
+    #expect(!retriesInPlace)
+    focus.reset()
+    // A sheet, modal window, or another first responder must keep capture off.
+    let startsBehindSheet = focus.update(isFullScreen: true, hasFocus: false)
+    #expect(!startsBehindSheet)
+    let startsAfterSheet = focus.update(isFullScreen: true, hasFocus: true)
+    #expect(startsAfterSheet)
+}
+
 @MainActor
 @Test("Capture consumes the Lark shortcut and delivers its complete chord exactly once")
 func keyboardCaptureLarkShortcut() throws {

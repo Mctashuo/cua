@@ -174,6 +174,7 @@ enum NativeFileDrop {
 @MainActor
 final class NativeVirtualMachineView: VZVirtualMachineView {
     fileprivate var onClipboardShortcut: ((NativeClipboardShortcut) -> Bool)?
+    var onKeyboardFocusGained: (() -> Void)?
     var onKeyboardFocusLost: (() -> Void)?
     var onFileDragEntered: (() -> Void)?
     var canAcceptFileDrop: (() -> Bool)?
@@ -214,6 +215,12 @@ final class NativeVirtualMachineView: VZVirtualMachineView {
         // them. Keep the fullscreen escape available without forwarding it.
         if !event.isARepeat { window.toggleFullScreen(nil) }
         return true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { onKeyboardFocusGained?() }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
@@ -314,7 +321,7 @@ private extension NSToolbarItem.Identifier {
 final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDelegate,
     NSApplicationDelegate, NSToolbarDelegate
 {
-    private var window: NSWindow?
+    private var window: NativeVMDisplayWindow?
     private var machineView: NativeVirtualMachineView?
     private weak var virtualMachine: VZVirtualMachine?
     private var overlayView: NSVisualEffectView?
@@ -336,6 +343,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var showWindowItem: NSMenuItem?
     private var ownsApplicationRunLoop = false
     private let keyboardCapture = NativeKeyboardCapture()
+    private var keyboardCaptureFocus = NativeKeyboardCaptureFocus()
 
     func sendGuestClipboardShortcut(_ character: Character) throws -> Bool {
         guard let machineView else {
@@ -391,8 +399,10 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func hide() {
-        releaseKeyboardCapture()
+        releaseKeyboardCaptureForFocusLoss()
+        machineView?.onKeyboardFocusGained = nil
         machineView?.onKeyboardFocusLost = nil
+        window?.onFullScreenChanged = nil
         overlayTask?.cancel()
         overlayTask = nil
         fileDropTask?.cancel()
@@ -461,7 +471,11 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         let view = NativeVirtualMachineView(frame: container.bounds)
         NativeVMDisplayLayout.embed(view, in: container)
         view.capturesSystemKeys = false
-        view.onKeyboardFocusLost = { [weak self] in self?.releaseKeyboardCapture() }
+        view.onKeyboardFocusGained = { [weak self] in
+            // AppKit may still be updating the window's first responder.
+            DispatchQueue.main.async { [weak self] in self?.updateAutomaticKeyboardCapture() }
+        }
+        view.onKeyboardFocusLost = { [weak self] in self?.releaseKeyboardCaptureForFocusLoss() }
         keyboardCapture.hasFocus = { [weak self, weak view] in
             guard let self, let view, let window = self.window else { return false }
             return NSApplication.shared.isActive && window.isKeyWindow
@@ -471,6 +485,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         }
         keyboardCapture.deliver = { [weak view] event in view?.deliverCapturedKey(event) }
         keyboardCapture.didStop = { [weak self] message in
+            if self?.keyboardCapture.hasFocus() == false { self?.keyboardCaptureFocus.reset() }
             self?.updateKeyboardCaptureUI()
             self?.showOverlay(message)
         }
@@ -544,6 +559,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         )
         window.configuredDisplaySizeInPixels = NSSize(
             width: resolution.width, height: resolution.height)
+        window.onFullScreenChanged = { [weak self] in self?.fullScreenStateDidChange() }
         window.title = "Lume — \(vmName)"
         window.subtitle = "System keys remain with host"
         window.contentView = container
@@ -900,6 +916,38 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         updateKeyboardCaptureUI()
     }
 
+    private func releaseKeyboardCaptureForFocusLoss() {
+        keyboardCaptureFocus.reset()
+        releaseKeyboardCapture()
+    }
+
+    private func updateAutomaticKeyboardCapture() {
+        guard keyboardCaptureFocus.update(
+            isFullScreen: window?.isDisplayFullScreen == true,
+            hasFocus: keyboardCapture.hasFocus()), !keyboardCapture.isActive
+        else { return }
+        do {
+            try keyboardCapture.start(promptForAccessibility: false)
+            updateKeyboardCaptureUI()
+            showOverlay("Keyboard capture enabled — ⇧⌘K to release")
+        } catch {
+            updateKeyboardCaptureUI()
+            if case NativeKeyboardCapture.CaptureError.accessibilityRequired = error {
+                showOverlay("Capture Keys needs Accessibility access")
+            } else {
+                showOverlay("Keyboard capture unavailable — use Capture Keys")
+            }
+        }
+    }
+
+    private func fullScreenStateDidChange() {
+        if window?.isDisplayFullScreen == true {
+            updateAutomaticKeyboardCapture()
+        } else {
+            releaseKeyboardCaptureForFocusLoss()
+        }
+    }
+
     private func updateKeyboardCaptureUI() {
         let captured = keyboardCapture.isActive
         machineView?.capturesSystemKeys = captured
@@ -913,9 +961,17 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             : "System keys remain with host"
     }
 
-    func windowDidResignKey(_ notification: Notification) { releaseKeyboardCapture() }
-    func windowWillBeginSheet(_ notification: Notification) { releaseKeyboardCapture() }
-    func applicationDidResignActive(_ notification: Notification) { releaseKeyboardCapture() }
+    func windowDidBecomeKey(_ notification: Notification) { updateAutomaticKeyboardCapture() }
+    func applicationDidBecomeActive(_ notification: Notification) { updateAutomaticKeyboardCapture() }
+    func windowDidEnterFullScreen(_ notification: Notification) { fullScreenStateDidChange() }
+    func windowDidExitFullScreen(_ notification: Notification) { fullScreenStateDidChange() }
+    func windowDidResignKey(_ notification: Notification) { releaseKeyboardCaptureForFocusLoss() }
+    func windowWillBeginSheet(_ notification: Notification) { releaseKeyboardCaptureForFocusLoss() }
+    func applicationDidResignActive(_ notification: Notification) { releaseKeyboardCaptureForFocusLoss() }
+
+    func windowDidEndSheet(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.updateAutomaticKeyboardCapture() }
+    }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [.lumeCopy, .lumePaste, .lumeShareFolder, .flexibleSpace, .lumeCaptureKeys]
@@ -979,7 +1035,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        releaseKeyboardCapture()
+        releaseKeyboardCaptureForFocusLoss()
         machineView?.virtualMachine = nil
         sender.orderOut(nil)
         return false
@@ -1007,7 +1063,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        releaseKeyboardCapture()
+        releaseKeyboardCaptureForFocusLoss()
         // The guest lifecycle remains authoritative. A Dock Quit request hides the viewer.
         machineView?.virtualMachine = nil
         window?.orderOut(nil)
