@@ -17,6 +17,7 @@ struct VMVirtualizationServiceContext {
     let usbMassStoragePaths: [Path]?
     let additionalDiskPaths: [Path]?
     let networkMode: NetworkMode
+    var microphone: Bool = false
     /// Adds a virtio socket device (for host port forwards over vsock and
     /// the guest time service).
     var socketDevice: Bool = false
@@ -37,6 +38,7 @@ protocol VMVirtualizationService {
     func stop() async throws
     func pause() async throws
     func resume() async throws
+    func resizeMacDisplay(to sizeInPixels: CGSize) throws
     func updateSharedDirectories(_ sharedDirectories: [SharedDirectory]) async throws
     func waitForStop() async throws
     /// Writes the paused VM's full state (memory and devices) to `url`
@@ -52,6 +54,10 @@ protocol VMVirtualizationService {
 
 extension VMVirtualizationService {
     func vsockConnector() -> VsockForwarder.Connect? { nil }
+}
+
+extension VMVirtualizationService {
+    func resizeMacDisplay(to sizeInPixels: CGSize) throws {}
 }
 
 /// Base implementation of VMVirtualizationService using VZVirtualMachine
@@ -82,6 +88,22 @@ class BaseVirtualizationService: VMVirtualizationService {
 
     var displayVirtualMachine: VZVirtualMachine? {
         virtualMachine
+    }
+
+    func resizeMacDisplay(to sizeInPixels: CGSize) throws {
+        let handle = virtualMachineHandle
+        try handle.queue.sync {
+            guard handle.machine.state == .running,
+                let display = handle.machine.graphicsDevices.first?.displays.first as? VZMacGraphicsDisplay,
+                display.sizeInPixels != sizeInPixels
+            else { return }
+
+            try display.reconfigure(sizeInPixels: sizeInPixels)
+            Logger.debug("Requested native guest display resize", metadata: [
+                "width": "\(Int(sizeInPixels.width))",
+                "height": "\(Int(sizeInPixels.height))",
+            ])
+        }
     }
 
     init(
@@ -522,7 +544,7 @@ final class DarwinVirtualizationService: BaseVirtualizationService {
         }
         
         // Host audio and clipboard devices (each can be left out).
-        config.hostDevices.apply(to: vzConfig)
+        config.hostDevices.apply(to: vzConfig, microphone: config.microphone)
 
         // Optional serial console for debugging. When LUME_SERIAL_CONSOLE points
         // at a writable path, attach a virtio serial port whose output is written
@@ -732,7 +754,7 @@ final class LinuxVirtualizationService: BaseVirtualizationService {
         }
 
         // Host audio and clipboard devices (each can be left out).
-        config.hostDevices.apply(to: vzConfig)
+        config.hostDevices.apply(to: vzConfig, microphone: config.microphone)
 
         // Directory sharing
         var directorySharingDevices = createDirectorySharingDevices(

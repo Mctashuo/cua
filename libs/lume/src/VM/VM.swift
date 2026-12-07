@@ -227,6 +227,7 @@ class VM {
         vncPort: Int = 0, vncPassword: String? = nil, recoveryMode: Bool = false,
         usbMassStoragePaths: [Path]? = nil, additionalDiskPaths: [Path]? = nil,
         networkMode: NetworkMode? = nil, clipboard: Bool = false,
+        microphone: Bool = false,
         vncPolicy: VNCPolicy = .enabled, forwards: [UInt16] = [],
         hostDevices: HostDeviceOptions = .all,
         guestTimePort: UInt32? = nil
@@ -353,7 +354,8 @@ class VM {
                 recoveryMode: recoveryMode,
                 usbMassStoragePaths: usbMassStoragePaths,
                 additionalDiskPaths: additionalDiskPaths,
-                networkMode: networkMode
+                networkMode: networkMode,
+                microphone: microphone
             )
             activeNetworkMode = config.networkMode
             // A saved state restores only into the devices it was saved
@@ -497,11 +499,18 @@ class VM {
             }
             // Attach VZVirtualMachineView only once the guest has entered its live state.
             // Attaching a native view to a stopped VM can leave its display black.
+            let resizeGuestDisplay: (@MainActor (CGSize) throws -> Void)?
+            if getOSType().caseInsensitiveCompare("macOS") == .orderedSame {
+                resizeGuestDisplay = { try service.resizeMacDisplay(to: $0) }
+            } else {
+                resizeGuestDisplay = nil
+            }
             let context = VMDisplayContext(
                 virtualMachine: service.displayVirtualMachine,
                 vncURL: vncInfo,
                 resolution: vmDirContext.config.display,
                 vmName: vmDirContext.name,
+                resizeGuestDisplay: resizeGuestDisplay,
                 copyFromGuest: { [weak self] in
                     guard let self else { throw ClipboardSyncError.unavailable }
                     try await self.copyClipboardFromGuest()
@@ -1551,7 +1560,8 @@ class VM {
         recoveryMode: Bool = false,
         usbMassStoragePaths: [Path]? = nil,
         additionalDiskPaths: [Path]? = nil,
-        networkMode: NetworkMode? = nil
+        networkMode: NetworkMode? = nil,
+        microphone: Bool = false
     ) throws -> VMVirtualizationServiceContext {
         // This is a diagnostic log to track actual file paths on disk for debugging
         try validateDiskState()
@@ -1573,7 +1583,8 @@ class VM {
             recoveryMode: recoveryMode,
             usbMassStoragePaths: usbMassStoragePaths,
             additionalDiskPaths: additionalDiskPaths,
-            networkMode: effectiveNetworkMode
+            networkMode: effectiveNetworkMode,
+            microphone: microphone
         )
     }
 

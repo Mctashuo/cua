@@ -32,10 +32,11 @@ SRC="$TMP/src/lume"           # a copy of the script tree, so builds stay out of
 BIN="$TMP/bin"                # the stubs
 STUB_LOG_DIR="$TMP/stub-logs"
 LOGS="$TMP/logs"              # stands in for /tmp
-mkdir -p "$H" "$SRC/scripts" "$SRC/resources" "$BIN" "$STUB_LOG_DIR" "$LOGS"
+mkdir -p "$H" "$SRC/scripts/build" "$SRC/resources" "$BIN" "$STUB_LOG_DIR" "$LOGS"
 
 cp "$REAL_LUME_DIR/scripts/install-local.sh" "$REAL_LUME_DIR/scripts/uninstall-local.sh" \
   "$REAL_LUME_DIR/scripts/_lume-local-common.sh" "$SRC/scripts/"
+cp "$REAL_LUME_DIR/scripts/build/verify-virtualization-signature.sh" "$SRC/scripts/build/"
 for f in lume.entitlements lume.local.entitlements Info.plist AppIcon.icns; do
   cp "$REAL_LUME_DIR/resources/$f" "$SRC/resources/$f"
 done
@@ -67,6 +68,9 @@ STUB
 cat > "$BIN/codesign" <<'STUB'
 #!/bin/sh
 echo "codesign $*" >> "$STUB_LOG_DIR/codesign.log"
+if [ "$1" = "--display" ]; then
+  printf '%s\n' '<plist version="1.0"><dict><key>com.apple.security.virtualization</key><true/></dict></plist>'
+fi
 STUB
 
 cat > "$BIN/launchctl" <<'STUB'

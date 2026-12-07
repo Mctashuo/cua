@@ -373,6 +373,7 @@ POST /lume/vms/:name/run
 | `sharedDirectories` | `array` |  | Directories to share with the VM. |
 | `recoveryMode` | `boolean` | `false` | Boot macOS VM in recovery mode. |
 | `storage` | `string` |  | VM storage location. |
+| `microphone` | `boolean` | `false` | Enable host microphone input for the VM. |
 | `clipboard` | `boolean` | `false` | Enable bidirectional clipboard sync via SSH (experimental). |
 | `vnc` | `string` | `enabled` | VNC server policy: 'enabled' or 'disabled'. 'disabled' requires noDisplay=true, starts no VNC listener, and reports a null vncUrl. |
 | `forwards` | `array` |  | Guest ports to publish on host loopback ports over a virtio socket device, through Cua's guest vsock agent. GET reports the host ports under 'forwards' once the agent answers; these connections are not subject to macOS Local Network privacy or VPN routes. |
@@ -1290,6 +1291,7 @@ Effect: mutating.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
+| <span id="lume_run_vm--microphone"></span>`microphone` | `boolean` |  | Enable host microphone input (default: false). |
 | <span id="lume_run_vm--name"></span>`name` | `string` | required | Name of the VM to start. |
 | <span id="lume_run_vm--no_display"></span>`no_display` | `boolean` |  | Run headless without VNC window (default: true). |
 | <span id="lume_run_vm--shared_dir"></span>`shared_dir` | `string` |  | Host directory path to share with the VM (appears at /Volumes/My Shared Files). |

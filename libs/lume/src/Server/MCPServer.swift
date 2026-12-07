@@ -399,6 +399,10 @@ final class LumeMCPServer {
                             "type": .string("string"),
                             "description": .string("Host directory path to share with the VM (appears at /Volumes/My Shared Files)")
                         ]),
+                        "microphone": .object([
+                            "type": .string("boolean"),
+                            "description": .string("Enable host microphone input (default: false)")
+                        ]),
                         "no_display": .object([
                             "type": .string("boolean"),
                             "description": .string("Run headless without VNC window (default: true)")
@@ -682,6 +686,7 @@ final class LumeMCPServer {
 
         let storage = args?["storage"]?.stringValue
         let noDisplay = args?["no_display"]?.boolValue ?? true
+        let microphone = args?["microphone"]?.boolValue ?? false
         let clipboard = args?["clipboard"]?.boolValue ?? false
 
         let vncPolicy: VNCPolicy
@@ -725,6 +730,7 @@ final class LumeMCPServer {
                     sharedDirectories: sharedDirectories,
                     storage: storage,
                     clipboard: clipboard,
+                    microphone: microphone,
                     vncPolicy: vncPolicy,
                     telemetryTransport: .mcpStdio
                 )

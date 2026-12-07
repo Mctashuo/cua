@@ -26,6 +26,7 @@ class MockVM: VM {
         vncPort: Int = 0, vncPassword: String? = nil, recoveryMode: Bool = false,
         usbMassStoragePaths: [Path]? = nil, additionalDiskPaths: [Path]? = nil,
         networkMode: NetworkMode? = nil, clipboard: Bool = false,
+        microphone: Bool = false,
         vncPolicy: VNCPolicy = .enabled, forwards: [UInt16] = [],
         hostDevices: HostDeviceOptions = .all,
         guestTimePort: UInt32? = nil
@@ -37,6 +38,7 @@ class MockVM: VM {
             usbMassStoragePaths: usbMassStoragePaths,
             additionalDiskPaths: additionalDiskPaths,
             networkMode: networkMode, clipboard: clipboard,
+            microphone: microphone,
             vncPolicy: vncPolicy, forwards: forwards,
             hostDevices: hostDevices,
             guestTimePort: guestTimePort

@@ -277,8 +277,10 @@ build_lume() {
 
     # Sign the bundle
     clear_signature_metadata "$APP_BUNDLE/Contents/MacOS/$LOCAL_BIN_NAME"
-    codesign --force --entitlements "$ENTITLEMENTS_FILE" --sign - "$APP_BUNDLE/Contents/MacOS/$LOCAL_BIN_NAME"
-    codesign --force --sign - "$APP_BUNDLE"
+    # The bundle signing step signs its main executable; entitlements belong on
+    # this final operation, otherwise a second signature strips them.
+    codesign --force --entitlements "$ENTITLEMENTS_FILE" --sign - "$APP_BUNDLE"
+    sh "$SCRIPT_DIR/build/verify-virtualization-signature.sh" "$APP_BUNDLE"
 
     # Verify the signed binary can launch from the bundle
     if "$APP_BUNDLE/Contents/MacOS/$LOCAL_BIN_NAME" --version >/dev/null 2>&1; then
@@ -307,6 +309,13 @@ build_lume() {
       echo "${RED}Error: signed binary could not launch; refusing to install it.${NORMAL}"
       exit 1
     fi
+  fi
+
+  # Check the final selected artifact before replacing an installed version.
+  if [ "$USE_APP_BUNDLE" = true ]; then
+    sh "$SCRIPT_DIR/build/verify-virtualization-signature.sh" "$APP_BUNDLE"
+  else
+    sh "$SCRIPT_DIR/build/verify-virtualization-signature.sh" "$STAGE_DIR/$LOCAL_BIN_NAME"
   fi
 
   echo "${GREEN}Build complete!${NORMAL}"

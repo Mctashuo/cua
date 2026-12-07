@@ -442,6 +442,7 @@ enum CommandDocExtractor {
             flags: [
                 FlagDoc(name: "no-display", shortName: "d", help: "Compatibility alias for --display none", defaultValue: false),
                 FlagDoc(name: "detach", shortName: nil, help: "Run the VM in the background and return immediately", defaultValue: false),
+                FlagDoc(name: "microphone", shortName: nil, help: "Enable host microphone input for the VM (disabled by default)", defaultValue: false),
                 FlagDoc(name: "clipboard", shortName: nil, help: "Sync the clipboard both ways over SSH. Automatic with the native macOS display", defaultValue: false),
                 FlagDoc(name: "no-audio-device", shortName: nil, help: "Leave the virtio sound device (host audio input and output) out of the VM, so the guest has no audio device", defaultValue: false),
                 FlagDoc(name: "no-clipboard-device", shortName: nil, help: "Leave the clipboard-sharing device (SPICE agent port) out of the VM and turn off clipboard sync, so the guest shares no clipboard with the host. Cannot be combined with --clipboard", defaultValue: false),

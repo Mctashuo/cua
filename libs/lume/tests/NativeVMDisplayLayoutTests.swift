@@ -111,10 +111,11 @@ func nativeVMFullScreenShortcutDoesNotStealGuestKeys() throws {
 }
 
 @MainActor
-@Test("Native VM display fills its content area when growing and shrinking")
-func nativeVMDisplayFillsResizedContent() {
+@Test("Native VM display fills its content area without changing its resize policy", arguments: [false, true])
+func nativeVMDisplayFillsResizedContent(automaticallyReconfiguresDisplay: Bool) {
     let container = NSView(frame: NSRect(x: 0, y: 0, width: 1024, height: 768))
     let view = VZVirtualMachineView(frame: container.bounds)
+    view.automaticallyReconfiguresDisplay = automaticallyReconfiguresDisplay
     NativeVMDisplayLayout.embed(view, in: container)
 
     for size in [
@@ -125,7 +126,7 @@ func nativeVMDisplayFillsResizedContent() {
         container.layoutSubtreeIfNeeded()
         #expect(view.frame == container.bounds)
     }
-    #expect(view.automaticallyReconfiguresDisplay)
+    #expect(view.automaticallyReconfiguresDisplay == automaticallyReconfiguresDisplay)
 }
 
 @MainActor

@@ -1,4 +1,5 @@
 #!/bin/sh
+set -eu
 
 # Get the directory where this script is located
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -36,8 +37,10 @@ if [ -f "./resources/embedded.provisionprofile" ]; then
 fi
 
 # Ad-hoc sign the bundle
-codesign --force --entitlements ./resources/lume.entitlements --sign - "$APP_BUNDLE/Contents/MacOS/lume"
-codesign --force --sign - "$APP_BUNDLE"
+# Signing the bundle signs its main executable too. Pass entitlements on this
+# final signing operation so they are not stripped from the executable.
+codesign --force --entitlements ./resources/lume.entitlements --sign - "$APP_BUNDLE"
+sh "$SCRIPT_DIR/verify-virtualization-signature.sh" "$APP_BUNDLE"
 
 # Create wrapper script
 mkdir -p .release

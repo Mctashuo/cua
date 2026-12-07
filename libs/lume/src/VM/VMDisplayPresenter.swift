@@ -9,6 +9,7 @@ struct VMDisplayContext {
     let vncURL: String?
     let resolution: VMDisplayResolution
     let vmName: String
+    let resizeGuestDisplay: (@MainActor (CGSize) throws -> Void)?
     let copyFromGuest: (@MainActor () async throws -> Void)?
     let pasteIntoGuest: (@MainActor () async throws -> Void)?
     let addSharedFolder: (@MainActor (URL, Bool) async throws -> Void)?
@@ -19,6 +20,7 @@ struct VMDisplayContext {
         vncURL: String?,
         resolution: VMDisplayResolution,
         vmName: String = "Lume VM",
+        resizeGuestDisplay: (@MainActor (CGSize) throws -> Void)? = nil,
         copyFromGuest: (@MainActor () async throws -> Void)? = nil,
         pasteIntoGuest: (@MainActor () async throws -> Void)? = nil,
         addSharedFolder: (@MainActor (URL, Bool) async throws -> Void)? = nil,
@@ -28,6 +30,7 @@ struct VMDisplayContext {
         self.vncURL = vncURL
         self.resolution = resolution
         self.vmName = vmName
+        self.resizeGuestDisplay = resizeGuestDisplay
         self.copyFromGuest = copyFromGuest
         self.pasteIntoGuest = pasteIntoGuest
         self.addSharedFolder = addSharedFolder
@@ -146,7 +149,6 @@ enum GuestClipboardKeyboard {
 enum NativeVMDisplayLayout {
     static func embed(_ view: VZVirtualMachineView, in container: NSView) {
         view.translatesAutoresizingMaskIntoConstraints = false
-        view.automaticallyReconfiguresDisplay = true
         container.addSubview(view)
         NSLayoutConstraint.activate([
             view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -329,6 +331,9 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var overlayTask: Task<Void, Never>?
     private var resolution = VMDisplayResolution(string: "1024x768")!
     private var vmName = "Lume VM"
+    private var resizeGuestDisplay: (@MainActor (CGSize) throws -> Void)?
+    private var displayResizeTask: Task<Void, Never>?
+    private var isTransitioningFullScreen = false
     private var copyFromGuestAction: (@MainActor () async throws -> Void)?
     private var pasteIntoGuestAction: (@MainActor () async throws -> Void)?
     private var addSharedFolderAction: (@MainActor (URL, Bool) async throws -> Void)?
@@ -361,6 +366,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         self.virtualMachine = virtualMachine
         resolution = context.resolution
         vmName = context.vmName
+        resizeGuestDisplay = context.resizeGuestDisplay
         copyFromGuestAction = context.copyFromGuest
         pasteIntoGuestAction = context.pasteIntoGuest
         addSharedFolderAction = context.addSharedFolder
@@ -400,6 +406,9 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     func hide() {
         releaseKeyboardCaptureForFocusLoss()
+        cancelDisplayResize()
+        resizeGuestDisplay = nil
+        isTransitioningFullScreen = false
         machineView?.onKeyboardFocusGained = nil
         machineView?.onKeyboardFocusLost = nil
         window?.onFullScreenChanged = nil
@@ -597,10 +606,54 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     private func attachAndShow() {
         guard let window, let machineView, let virtualMachine else { return }
+        machineView.automaticallyReconfiguresDisplay = resizeGuestDisplay == nil
         machineView.virtualMachine = virtualMachine
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(machineView)
         NSApplication.shared.activate(ignoringOtherApps: true)
+        scheduleDisplayResize()
+    }
+
+    private func cancelDisplayResize() {
+        displayResizeTask?.cancel()
+        displayResizeTask = nil
+    }
+
+    private func scheduleDisplayResize() {
+        cancelDisplayResize()
+        guard resizeGuestDisplay != nil, window != nil, !isTransitioningFullScreen else { return }
+
+        // Programmatic resizes and backing-scale changes can arrive in bursts.
+        // Let AppKit finish laying out the view before changing the guest mode.
+        displayResizeTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(100))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.resizeDisplayToFit()
+        }
+    }
+
+    private func resizeDisplayToFit() {
+        displayResizeTask = nil
+        guard let resizeGuestDisplay, let window, !window.inLiveResize,
+            !isTransitioningFullScreen, let machineView, machineView.virtualMachine != nil
+        else { return }
+
+        window.contentView?.layoutSubtreeIfNeeded()
+        let backingSize = machineView.convertToBacking(machineView.bounds).size
+        let size = CGSize(width: backingSize.width.rounded(), height: backingSize.height.rounded())
+        guard size.width > 0, size.height > 0 else { return }
+        do {
+            try resizeGuestDisplay(size)
+        } catch {
+            Logger.error("Could not resize native guest display", metadata: [
+                "size": "\(Int(size.width))x\(Int(size.height))",
+                "error": error.localizedDescription,
+            ])
+        }
     }
 
     private func installMenu(in application: NSApplication) {
@@ -941,6 +994,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     private func fullScreenStateDidChange() {
+        isTransitioningFullScreen = false
+        scheduleDisplayResize()
         if window?.isDisplayFullScreen == true {
             updateAutomaticKeyboardCapture()
         } else {
@@ -963,11 +1018,26 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     func windowDidBecomeKey(_ notification: Notification) { updateAutomaticKeyboardCapture() }
     func applicationDidBecomeActive(_ notification: Notification) { updateAutomaticKeyboardCapture() }
+    func windowDidResize(_ notification: Notification) {
+        if window?.inLiveResize == false { scheduleDisplayResize() }
+    }
+    func windowWillStartLiveResize(_ notification: Notification) { cancelDisplayResize() }
+    func windowDidEndLiveResize(_ notification: Notification) { scheduleDisplayResize() }
+    func windowDidChangeBackingProperties(_ notification: Notification) { scheduleDisplayResize() }
+    func windowWillEnterFullScreen(_ notification: Notification) { beginFullScreenTransition() }
+    func windowWillExitFullScreen(_ notification: Notification) { beginFullScreenTransition() }
     func windowDidEnterFullScreen(_ notification: Notification) { fullScreenStateDidChange() }
     func windowDidExitFullScreen(_ notification: Notification) { fullScreenStateDidChange() }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { fullScreenStateDidChange() }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { fullScreenStateDidChange() }
     func windowDidResignKey(_ notification: Notification) { releaseKeyboardCaptureForFocusLoss() }
     func windowWillBeginSheet(_ notification: Notification) { releaseKeyboardCaptureForFocusLoss() }
     func applicationDidResignActive(_ notification: Notification) { releaseKeyboardCaptureForFocusLoss() }
+
+    private func beginFullScreenTransition() {
+        isTransitioningFullScreen = true
+        cancelDisplayResize()
+    }
 
     func windowDidEndSheet(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in self?.updateAutomaticKeyboardCapture() }
@@ -1036,6 +1106,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         releaseKeyboardCaptureForFocusLoss()
+        cancelDisplayResize()
         machineView?.virtualMachine = nil
         sender.orderOut(nil)
         return false
@@ -1064,6 +1135,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         releaseKeyboardCaptureForFocusLoss()
+        cancelDisplayResize()
         // The guest lifecycle remains authoritative. A Dock Quit request hides the viewer.
         machineView?.virtualMachine = nil
         window?.orderOut(nil)

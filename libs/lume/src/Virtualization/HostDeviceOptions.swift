@@ -7,7 +7,7 @@ import Virtualization
 /// `lume run --no-audio-device` / `--no-clipboard-device` (or the run API's
 /// `noAudioDevice` / `noClipboardDevice`) leave them out of the VM entirely.
 struct HostDeviceOptions: Equatable, Sendable {
-    /// Attach a virtio sound device with host audio input and output.
+    /// Attach a virtio sound device for host audio output and optional input.
     var audio: Bool = true
     /// Attach the SPICE agent console port that shares the host clipboard,
     /// and allow lume's own clipboard sync over SSH.
@@ -18,14 +18,18 @@ struct HostDeviceOptions: Equatable, Sendable {
 
     /// Adds the selected host devices to `vzConfig`. A device that is not
     /// selected is not created at all, so the guest never sees it.
-    func apply(to vzConfig: VZVirtualMachineConfiguration) {
+    func apply(to vzConfig: VZVirtualMachineConfiguration, microphone: Bool = false) {
         if audio {
             let sound = VZVirtioSoundDeviceConfiguration()
-            let input = VZVirtioSoundDeviceInputStreamConfiguration()
-            input.source = VZHostAudioInputStreamSource()
             let output = VZVirtioSoundDeviceOutputStreamConfiguration()
             output.sink = VZHostAudioOutputStreamSink()
-            sound.streams = [input, output]
+            if microphone {
+                let input = VZVirtioSoundDeviceInputStreamConfiguration()
+                input.source = VZHostAudioInputStreamSource()
+                sound.streams = [input, output]
+            } else {
+                sound.streams = [output]
+            }
             vzConfig.audioDevices = [sound]
         } else {
             vzConfig.audioDevices = []

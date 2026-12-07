@@ -112,6 +112,9 @@ struct Run: AsyncParsableCommand {
     )
     var clipboard: Bool = false
 
+    @Flag(help: "Enable host microphone input for the VM (disabled by default)")
+    var microphone: Bool = false
+
     @Flag(
         name: .customLong("no-audio-device"),
         help: "Leave the virtio sound device (host audio input and output) out of the VM, so the guest has no audio device."
@@ -255,6 +258,7 @@ struct Run: AsyncParsableCommand {
             additionalDiskPaths: parsedAdditionalDisks.isEmpty ? nil : parsedAdditionalDisks,
             networkMode: parsedNetworkMode,
             clipboard: clipboard,
+            microphone: microphone,
             vncPolicy: vnc,
             hostDevices: hostDevices,
             guestTimePort: timeVsock

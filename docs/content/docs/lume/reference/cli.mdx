@@ -154,6 +154,7 @@ lume run [OPTIONS] <name>
 | <span id="lume-run--time-vsock"></span>`--time-vsock` |  | integer |  | Serve the host's UTC time to the guest on this vsock port, for guests with no clock to read at boot. Each connection receives one line, time-v1 &lt;seconds&gt; &lt;nanoseconds&gt;. Off by default. |
 | <span id="lume-run--no-display"></span>`--no-display` | `-d` | boolean | `false` | Compatibility alias for --display none. |
 | <span id="lume-run--detach"></span>`--detach` |  | boolean | `false` | Run the VM in the background and return immediately. |
+| <span id="lume-run--microphone"></span>`--microphone` |  | boolean | `false` | Enable host microphone input for the VM (disabled by default). |
 | <span id="lume-run--clipboard"></span>`--clipboard` |  | boolean | `false` | Sync the clipboard both ways over SSH. Automatic with the native macOS display. |
 | <span id="lume-run--no-audio-device"></span>`--no-audio-device` |  | boolean | `false` | Leave the virtio sound device (host audio input and output) out of the VM, so the guest has no audio device. |
 | <span id="lume-run--no-clipboard-device"></span>`--no-clipboard-device` |  | boolean | `false` | Leave the clipboard-sharing device (SPICE agent port) out of the VM and turn off clipboard sync, so the guest shares no clipboard with the host. Cannot be combined with --clipboard. |

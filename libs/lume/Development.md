@@ -78,6 +78,23 @@ Older versions of `install-local.sh` installed over the released `lume`; those f
 
 `scripts/tests/local-install-isolation-test.sh` runs both scripts against a fake home with stubbed `swift`, `codesign` and `launchctl`, and checks that nothing of the released Lume changes. `swift test` runs it.
 
+### Signing verification
+
+The build and local install scripts verify both signature validity and the final
+`com.apple.security.virtualization` entitlement before installation or packaging.
+When signing an app bundle, pass entitlements to the bundle signing command:
+signing the executable first and then signing the bundle without entitlements
+removes them from the main executable.
+
+Run the macOS signing regression checks without building or starting a VM:
+
+```bash
+python3 -m unittest discover -s scripts/build/tests -v
+```
+
+These checks sign disposable copies of a system executable, including a
+reproduction of the entitlement-stripping failure.
+
 ## Submitting Pull Requests
 
 1. Push your changes to your fork
