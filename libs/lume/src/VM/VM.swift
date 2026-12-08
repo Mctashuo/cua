@@ -56,6 +56,7 @@ class VM {
     private var nativeAttachRegistered = false
     private var activeSharedDirectories: [SharedDirectory] = []
     private var scopedSharedDirectoryURLs: [URL] = []
+    private var sharedFolderUpdateInProgress = false
     private var clipboardTransferInProgress = false
     private var sessionCleanedUp = true
     /// The framework VM is being started or restored: a stop (or suspend)
@@ -308,6 +309,7 @@ class VM {
         activeVNCPolicy = vncPolicy
         activeNoVNCSession = nil
         activeSharedDirectories = sharedDirectories
+            + rememberedSharedFolders(overriddenBy: sharedDirectories)
 
         Logger.info(
             "Running VM with configuration",
@@ -316,7 +318,7 @@ class VM {
                 "cpuCount": "\(cpuCount)",
                 "memorySize": "\(memorySize)",
                 "diskSize": "\(vmDirContext.config.diskSize ?? 0)",
-                "sharedDirectories": sharedDirectories.map { $0.string }.joined(separator: ", "),
+                "sharedDirectories": activeSharedDirectories.map { $0.string }.joined(separator: ", "),
                 "recoveryMode": "\(recoveryMode)",
             ])
 
@@ -334,7 +336,7 @@ class VM {
             // earlier VNC-enabled run of this VM can leak into the guest.
             try? FileManager.default.removeItem(
                 at: lumeConfigDir.appendingPathComponent("vnc.env"))
-            var allSharedDirectories = sharedDirectories
+            var allSharedDirectories = activeSharedDirectories
             if vncPolicy.isEnabled {
                 try? FileManager.default.createDirectory(
                     at: lumeConfigDir, withIntermediateDirectories: true)
@@ -429,7 +431,7 @@ class VM {
                         "port": "\(vncPort)",
                     ])
                 let url = try await setupSession(
-                    port: vncPort, password: vncPassword, sharedDirectories: sharedDirectories)
+                    port: vncPort, password: vncPassword, sharedDirectories: activeSharedDirectories)
                 vncInfo = url
 
                 // URL format: vnc://:password@host:port — URLComponents needs http:// to parse correctly.
@@ -452,7 +454,7 @@ class VM {
                 // No listener, no credentials, no vnc.env. The session marker
                 // still records the owning process so a detached `get`/`list`
                 // in another process can prove this VM is running.
-                saveNoVNCSessionData(sharedDirectories: sharedDirectories)
+                saveNoVNCSessionData(sharedDirectories: activeSharedDirectories)
                 Logger.info(
                     "VNC disabled for this run; no VNC server will be started",
                     metadata: [
@@ -709,6 +711,34 @@ class VM {
         try await vncService.sendCharWithModifiers(character, modifiers: .command)
     }
 
+    private func rememberedSharedFolders(overriddenBy explicitShares: [SharedDirectory]) -> [SharedDirectory] {
+        let folders: [SharedDirectory]
+        do {
+            folders = try vmDirContext.dir.loadSharedFolders()
+        } catch {
+            Logger.warning("Could not load remembered shared folders", metadata: [
+                "name": vmDirContext.name, "error": error.localizedDescription,
+            ])
+            return []
+        }
+
+        let explicitPaths = Swift.Set(explicitShares.map {
+            URL(fileURLWithPath: $0.hostPath).standardizedFileURL.path
+        })
+        return folders.filter { folder in
+            guard !explicitPaths.contains(folder.hostPath) else { return false }
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: folder.hostPath, isDirectory: &isDirectory),
+                  isDirectory.boolValue else {
+                Logger.warning("Skipping unavailable shared folder", metadata: [
+                    "name": vmDirContext.name, "path": folder.hostPath,
+                ])
+                return false
+            }
+            return true
+        }
+    }
+
     private func addSharedFolder(_ url: URL, readOnly: Bool) async throws {
         var isDirectory: ObjCBool = false
         guard url.isFileURL,
@@ -716,24 +746,31 @@ class VM {
               isDirectory.boolValue else {
             throw VMError.internalError("Select an existing host directory")
         }
-        guard let virtualizationService else {
-            throw VMError.internalError("Virtualization service is not initialized")
+        guard !sessionCleanedUp, let virtualizationService else {
+            throw VMError.notRunning(vmDirContext.name)
         }
+        guard !sharedFolderUpdateInProgress else {
+            throw VMError.internalError("Another folder share is being updated")
+        }
+        sharedFolderUpdateInProgress = true
+        defer { sharedFolderUpdateInProgress = false }
 
         let standardizedPath = url.standardizedFileURL.path
+        let tag = VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag
         let sharedDirectory = SharedDirectory(
             hostPath: standardizedPath,
-            tag: VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag,
+            tag: tag,
             readOnly: readOnly
         )
         let existing = activeSharedDirectories.filter {
-            URL(fileURLWithPath: $0.hostPath).standardizedFileURL.path != standardizedPath
+            $0.tag != tag || URL(fileURLWithPath: $0.hostPath).standardizedFileURL.path != standardizedPath
         }
         let updated = existing + [sharedDirectory]
 
         let gainedScopedAccess = url.startAccessingSecurityScopedResource()
         do {
-            try await virtualizationService.updateSharedDirectories(updated)
+            try await virtualizationService.updateSharedDirectories(updated.filter { $0.tag == tag })
+            guard !sessionCleanedUp else { throw VMError.notRunning(vmDirContext.name) }
         } catch {
             if gainedScopedAccess {
                 url.stopAccessingSecurityScopedResource()
@@ -750,6 +787,14 @@ class VM {
             }
         } else if activeNoVNCSession != nil {
             saveNoVNCSessionData(sharedDirectories: updated)
+        }
+        do {
+            try vmDirContext.dir.rememberSharedFolder(sharedDirectory)
+        } catch {
+            Logger.warning("Could not remember shared folder", metadata: [
+                "name": vmDirContext.name, "path": standardizedPath, "error": error.localizedDescription,
+            ])
+            throw VMError.sharedFolderNotRemembered
         }
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import Virtualization
 
 @testable import lume
 
@@ -107,6 +108,83 @@ private func waitUntil(
     }
     try await Task.sleep(for: .milliseconds(10))
   }
+}
+
+@MainActor
+@Test("Folders selected in the viewer are attached to the next VM run with their saved access modes")
+func nativeSharedFoldersAreRemembered() async throws {
+  let (root, directory, context) = try makeDisplayTestDirectory()
+  defer { try? FileManager.default.removeItem(at: root) }
+
+  let readOnly = root.appendingPathComponent("read-only", isDirectory: true)
+  let writable = root.appendingPathComponent("writable", isDirectory: true)
+  let overridden = root.appendingPathComponent("overridden", isDirectory: true)
+  let unavailable = root.appendingPathComponent("unavailable", isDirectory: true)
+  for folder in [readOnly, writable, overridden, unavailable] {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+  }
+  let tag = VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag
+  let transient = SharedDirectory(hostPath: root.path, tag: tag, readOnly: true)
+  let presenter = MockDisplayPresenter()
+  let firstService = MockVMVirtualizationService()
+  let firstVM = MockVM(
+    vmDirContext: context,
+    virtualizationServiceFactory: { _ in firstService },
+    vncServiceFactory: { MockVNCService(vmDirectory: $0) },
+    displayPresenterFactory: { _, _ in presenter }
+  )
+  let firstRun = Task {
+    try await firstVM.run(displayMode: .native, sharedDirectories: [transient], mount: nil)
+  }
+  defer { firstRun.cancel() }
+  try await waitUntil { presenter.showCount == 1 }
+  let share = try #require(presenter.lastContext?.addSharedFolder)
+  try await share(readOnly, true)
+  try await share(writable, true)
+  try await share(writable, false)
+  try await share(overridden, true)
+  try await share(unavailable, true)
+
+  await firstService.configure(shouldFail: true, error: PresenterTestError.showFailed)
+  await #expect(throws: PresenterTestError.self) { try await share(readOnly, false) }
+  firstService.simulateGuestStop()
+  try await firstRun.value
+  try FileManager.default.removeItem(at: unavailable)
+
+  let secondPresenter = MockDisplayPresenter()
+  let secondService = MockVMVirtualizationService()
+  var startupShares: [SharedDirectory]?
+  let secondVM = MockVM(
+    vmDirContext: context,
+    virtualizationServiceFactory: { configuration in
+      startupShares = configuration.sharedDirectories
+      return secondService
+    },
+    vncServiceFactory: { MockVNCService(vmDirectory: $0) },
+    displayPresenterFactory: { _, _ in secondPresenter }
+  )
+  let override = SharedDirectory(hostPath: overridden.path, tag: tag, readOnly: false)
+  let secondRun = Task {
+    try await secondVM.run(
+      displayMode: .none, sharedDirectories: [override], mount: nil, vncPolicy: .disabled)
+  }
+  defer { secondRun.cancel() }
+  try await waitUntil { secondPresenter.showCount == 1 }
+
+  let expectedPaths = [overridden.path, readOnly.path, writable.path]
+  let expectedModes = [false, true, false]
+  #expect(startupShares?.map(\.hostPath) == expectedPaths)
+  #expect(startupShares?.map(\.readOnly) == expectedModes)
+  #expect(startupShares?.allSatisfy { $0.tag == tag } == true)
+  let session = try directory.loadSession()
+  #expect(session.sharedDirectories?.map(\.hostPath) == expectedPaths)
+  #expect(session.sharedDirectories?.map(\.readOnly) == expectedModes)
+  let saved = try directory.loadSharedFolders()
+  #expect(saved.first { $0.hostPath == overridden.path }?.readOnly == true)
+  #expect(saved.contains { $0.hostPath == unavailable.path })
+
+  secondService.simulateGuestStop()
+  try await secondRun.value
 }
 
 @MainActor

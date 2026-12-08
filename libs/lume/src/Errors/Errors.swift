@@ -184,6 +184,7 @@ enum VMError: Error, LocalizedError {
     case vncPortBindingFailed(requested: Int, actual: Int)
     case vncDisabledConflict(String)
     case clipboardDeviceConflict
+    case sharedFolderNotRemembered
     case internalError(String)
     case unsupportedOS(String)
     case invalidDisplayResolution(String)
@@ -220,6 +221,8 @@ enum VMError: Error, LocalizedError {
             return "VNC is disabled for this run, so '\(option)' cannot be used."
         case .clipboardDeviceConflict:
             return "The clipboard device is turned off for this run, so clipboard sync cannot be enabled."
+        case .sharedFolderNotRemembered:
+            return "Shared for this session only. Lume couldn't save the folder."
         case .internalError(let message):
             return "Internal error: \(message)"
         case .unsupportedOS(let os):

@@ -762,6 +762,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
         let panel = NSOpenPanel()
         panel.title = "Share a Folder with \(vmName)"
+        panel.message = "Lume will share this folder whenever this VM starts."
         panel.prompt = "Share"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -786,6 +787,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
                 do {
                     try await addSharedFolderAction(url, readOnly)
                     self?.showOverlay("Shared in /Volumes/My Shared Files")
+                } catch VMError.sharedFolderNotRemembered {
+                    self?.showOverlay(VMError.sharedFolderNotRemembered.localizedDescription)
                 } catch {
                     Logger.error(
                         "Native shared-folder action failed",

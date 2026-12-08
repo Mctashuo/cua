@@ -16,6 +16,7 @@ struct VMDirectory: Sendable {
         static let nvram = "nvram.bin"
         static let disk = "disk.img"
         static let config = "config.json"
+        static let sharedFolders = "shared-folders.json"
         static let sessions = "sessions.json"
         static let provisioning = ".provisioning"
         static let resizeMarker = "resize.lock.json"
@@ -33,6 +34,7 @@ struct VMDirectory: Sendable {
     let diskPath: Path
     var runOwnerURL: URL { configPath.url.deletingLastPathComponent().appendingPathComponent(".run-owner.json") }
     let configPath: Path
+    var sharedFoldersPath: Path { dir.file(FileNames.sharedFolders) }
     let sessionsPath: Path
     let provisioningPath: Path
     let resizeMarkerPath: Path
@@ -308,6 +310,30 @@ extension VMDirectory {
         } catch {
             throw VMDirectoryError.invalidConfigData
         }
+    }
+}
+
+// MARK: - Remembered Host Folders
+
+extension VMDirectory {
+    func loadSharedFolders() throws -> [SharedDirectory] {
+        do {
+            let data = try Data(contentsOf: sharedFoldersPath.url)
+            return try JSONDecoder().decode([SharedDirectory].self, from: data)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        }
+    }
+
+    func rememberSharedFolder(_ folder: SharedDirectory) throws {
+        var folders = try loadSharedFolders()
+        if let index = folders.firstIndex(where: { $0.hostPath == folder.hostPath }) {
+            folders[index] = folder
+        } else {
+            folders.append(folder)
+        }
+        let data = try JSONEncoder().encode(folders)
+        try data.write(to: sharedFoldersPath.url, options: .atomic)
     }
 }
 
