@@ -1,4 +1,5 @@
 #!/bin/bash
+set -e
 
 # Get the directory where this script is located
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -128,6 +129,7 @@ codesign --force --options runtime --timestamp \
 log "essential" "Verifying bundle signature..."
 codesign -dvv "$APP_BUNDLE" 2>&1
 codesign --verify --strict --deep "$APP_BUNDLE" 2>&1 || { log "error" "Bundle signature verification FAILED"; exit 1; }
+sh "$SCRIPT_DIR/verify-virtualization-signature.sh" "$APP_BUNDLE"
 log "essential" "Signature verified successfully."
 
 # --- Package as .pkg installer ---

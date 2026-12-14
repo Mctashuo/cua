@@ -19,6 +19,7 @@ struct RunVMRequest: Codable {
     let diskPath: String?
     let nvramPath: String?
     let network: String?
+    var microphone: Bool? = nil
     let clipboard: Bool?
     /// "enabled" (default) or "disabled". Absent keeps the historic behavior of
     /// always starting a VNC server.

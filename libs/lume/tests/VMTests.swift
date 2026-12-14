@@ -148,8 +148,8 @@ func testVMConfigurationUpdates() async throws {
 }
 
 @MainActor
-@Test("VM virtualization context forwards additional disks")
-func testVMVirtualizationContextForwardsAdditionalDisks() throws {
+@Test("VM virtualization context forwards run options", arguments: [false, true])
+func testVMVirtualizationContextForwardsRunOptions(microphone: Bool) throws {
     let tempDir = try createTempDirectory()
     defer { try? FileManager.default.removeItem(at: tempDir) }
     let vmDir = try setupVMDirectory(tempDir)
@@ -186,10 +186,16 @@ func testVMVirtualizationContextForwardsAdditionalDisks() throws {
         cpuCount: 1,
         memorySize: 1024,
         display: "1024x768",
-        additionalDiskPaths: additionalDisks
+        additionalDiskPaths: additionalDisks,
+        microphone: microphone
     )
 
     #expect(serviceContext.additionalDiskPaths?.map(\.path) == additionalDisks.map(\.path))
+    #expect(serviceContext.microphone == microphone)
+    let defaultContext = try vm.createVMVirtualizationServiceContext(
+        cpuCount: 1, memorySize: 1024, display: "1024x768"
+    )
+    #expect(!defaultContext.microphone)
 }
 
 @MainActor

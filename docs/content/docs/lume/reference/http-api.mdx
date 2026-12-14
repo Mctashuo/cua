@@ -373,10 +373,11 @@ POST /lume/vms/:name/run
 | `sharedDirectories` | `array` |  | Directories to share with the VM. |
 | `recoveryMode` | `boolean` | `false` | Boot macOS VM in recovery mode. |
 | `storage` | `string` |  | VM storage location. |
+| `microphone` | `boolean` | `false` | Enable host microphone input for the VM. |
 | `clipboard` | `boolean` | `false` | Enable bidirectional clipboard sync via SSH (experimental). |
 | `vnc` | `string` | `enabled` | VNC server policy: 'enabled' or 'disabled'. 'disabled' requires noDisplay=true, starts no VNC listener, and reports a null vncUrl. |
 | `forwards` | `array` |  | Guest ports to publish on host loopback ports over a virtio socket device, through Cua's guest vsock agent. GET reports the host ports under 'forwards' once the agent answers; these connections are not subject to macOS Local Network privacy or VPN routes. |
-| `audioDevice` | `string` | `host` | Sound device for the guest: 'host' (host audio input and output), 'null-output' (an output-only device that discards the sound: guest apps can play audio, nothing reaches the host speakers, and there is no microphone), or 'none' (no sound device). |
+| `audioDevice` | `string` | `host` | Sound device for the guest: 'host' (host audio output, plus host input when microphone is true), 'null-output' (an output-only device that discards the sound: guest apps can play audio, nothing reaches the host speakers, and there is no microphone), or 'none' (no sound device). |
 | `noAudioDevice` | `boolean` | `false` | Alias for audioDevice='none': leave the virtio sound device out of the VM, so the guest has no audio device. Cannot be combined with audioDevice. |
 | `noClipboardDevice` | `boolean` | `false` | Leave the clipboard-sharing device (SPICE agent port) out of the VM and turn off clipboard sync, so the guest shares no clipboard with the host. Cannot be combined with clipboard=true. |
 | `timeVsockPort` | `integer` |  | Vsock port on which the host serves its UTC time to the guest (adds a virtio socket device). Each guest connection to the host (CID 2) on this port receives one line, 'time-v1 &lt;seconds&gt; &lt;nanoseconds&gt;', then closes; for guests with no clock to read at boot. Absent leaves it off. |
@@ -1291,6 +1292,7 @@ Effect: mutating.
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
+| <span id="lume_run_vm--microphone"></span>`microphone` | `boolean` |  | Enable host microphone input (default: false). |
 | <span id="lume_run_vm--name"></span>`name` | `string` | required | Name of the VM to start. |
 | <span id="lume_run_vm--no_display"></span>`no_display` | `boolean` |  | Run headless without VNC window (default: true). |
 | <span id="lume_run_vm--shared_dir"></span>`shared_dir` | `string` |  | Host directory path to share with the VM (appears at /Volumes/My Shared Files). |

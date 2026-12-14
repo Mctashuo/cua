@@ -11,13 +11,8 @@ func hostDevicesDefaultToAll() {
 
     #expect(vzConfig.audioDevices.count == 1)
     let sound = vzConfig.audioDevices.first as? VZVirtioSoundDeviceConfiguration
-    #expect(sound?.streams.count == 2)
-    let inputs = sound?.streams.compactMap { $0 as? VZVirtioSoundDeviceInputStreamConfiguration }
-    let outputs = sound?.streams.compactMap { $0 as? VZVirtioSoundDeviceOutputStreamConfiguration }
-    #expect(inputs?.count == 1)
-    #expect(inputs?.first?.source is VZHostAudioInputStreamSource)
-    #expect(outputs?.count == 1)
-    #expect(outputs?.first?.sink is VZHostAudioOutputStreamSink)
+    #expect(sound?.streams.count == 1)
+    #expect(sound?.streams.first is VZVirtioSoundDeviceOutputStreamConfiguration)
 
     #expect(vzConfig.consoleDevices.count == 1)
     let console = vzConfig.consoleDevices.first as? VZVirtioConsoleDeviceConfiguration
@@ -29,7 +24,7 @@ func hostDevicesDefaultToAll() {
 @Test("Turning off the audio device leaves no sound device in the VM")
 func noAudioDevice() {
     let vzConfig = VZVirtualMachineConfiguration()
-    HostDeviceOptions(audio: .none, clipboard: true).apply(to: vzConfig)
+    HostDeviceOptions(audio: .none, clipboard: true).apply(to: vzConfig, microphone: true)
 
     #expect(vzConfig.audioDevices.isEmpty)
     #expect(vzConfig.consoleDevices.count == 1)

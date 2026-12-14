@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import IOKit.hidsystem
 import Virtualization
 
 struct VMDisplayContext {
@@ -8,6 +9,7 @@ struct VMDisplayContext {
     let vncURL: String?
     let resolution: VMDisplayResolution
     let vmName: String
+    let resizeGuestDisplay: (@MainActor (CGSize) throws -> Void)?
     let copyFromGuest: (@MainActor () async throws -> Void)?
     let pasteIntoGuest: (@MainActor () async throws -> Void)?
     let addSharedFolder: (@MainActor (URL, Bool) async throws -> Void)?
@@ -18,6 +20,7 @@ struct VMDisplayContext {
         vncURL: String?,
         resolution: VMDisplayResolution,
         vmName: String = "Lume VM",
+        resizeGuestDisplay: (@MainActor (CGSize) throws -> Void)? = nil,
         copyFromGuest: (@MainActor () async throws -> Void)? = nil,
         pasteIntoGuest: (@MainActor () async throws -> Void)? = nil,
         addSharedFolder: (@MainActor (URL, Bool) async throws -> Void)? = nil,
@@ -27,6 +30,7 @@ struct VMDisplayContext {
         self.vncURL = vncURL
         self.resolution = resolution
         self.vmName = vmName
+        self.resizeGuestDisplay = resizeGuestDisplay
         self.copyFromGuest = copyFromGuest
         self.pasteIntoGuest = pasteIntoGuest
         self.addSharedFolder = addSharedFolder
@@ -39,11 +43,13 @@ struct VMDisplayContext {
 protocol VMDisplayPresenter: AnyObject {
     func show(context: VMDisplayContext) async throws
     func virtualMachineDidStart()
+    func sendGuestClipboardShortcut(_ character: Character) throws -> Bool
     func hide()
 }
 
 extension VMDisplayPresenter {
     func virtualMachineDidStart() {}
+    func sendGuestClipboardShortcut(_ character: Character) throws -> Bool { false }
 }
 
 @MainActor
@@ -73,6 +79,7 @@ final class VNCClientPresenter: VMDisplayPresenter {
 enum VMDisplayPresenterError: LocalizedError {
     case virtualMachineUnavailable
     case applicationSetupFailed
+    case keyboardEventUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -80,13 +87,76 @@ enum VMDisplayPresenterError: LocalizedError {
             return "The native display requires a Virtualization.framework virtual machine."
         case .applicationSetupFailed:
             return "Failed to initialize the native display application."
+        case .keyboardEventUnavailable:
+            return "Could not send the clipboard shortcut to the native VM display."
         }
     }
 }
 
-private enum NativeClipboardShortcut {
+enum NativeClipboardShortcut {
     case copy
     case paste
+
+    static func matching(_ event: NSEvent) -> Self? {
+        guard !event.isARepeat,
+            event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
+        else { return nil }
+        switch event.keyCode {
+        case 8: return .copy
+        case 9: return .paste
+        default: return nil
+        }
+    }
+}
+
+@MainActor
+enum GuestClipboardKeyboard {
+    static func events(for character: Character, windowNumber: Int) throws -> [NSEvent] {
+        let keyCode: UInt16
+        switch character {
+        case "c": keyCode = 8
+        case "v": keyCode = 9
+        default: throw VMDisplayPresenterError.keyboardEventUnavailable
+        }
+        let key = String(character)
+        // Virtualization distinguishes left and right modifier keys. The generic
+        // Command flag alone does not press either guest Command key.
+        let commandFlags = NSEvent.ModifierFlags.command.union(
+            NSEvent.ModifierFlags(rawValue: UInt(NX_DEVICELCMDKEYMASK))
+        )
+        let specifications: [(NSEvent.EventType, NSEvent.ModifierFlags, UInt16, String)] = [
+            (.flagsChanged, commandFlags, 55, ""),
+            (.keyDown, commandFlags, keyCode, key),
+            (.keyUp, commandFlags, keyCode, key),
+            (.flagsChanged, [], 55, ""),
+        ]
+        return try specifications.map { type, flags, code, characters in
+            guard let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: windowNumber, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: code
+            ) else {
+                throw VMDisplayPresenterError.keyboardEventUnavailable
+            }
+            return event
+        }
+    }
+}
+
+@MainActor
+enum NativeVMDisplayLayout {
+    static func embed(_ view: VZVirtualMachineView, in container: NSView) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            view.topAnchor.constraint(equalTo: container.topAnchor),
+            view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+    }
 }
 
 @MainActor
@@ -104,8 +174,10 @@ enum NativeFileDrop {
 }
 
 @MainActor
-private final class NativeVirtualMachineView: VZVirtualMachineView {
-    var onClipboardShortcut: ((NativeClipboardShortcut) -> Bool)?
+final class NativeVirtualMachineView: VZVirtualMachineView {
+    fileprivate var onClipboardShortcut: ((NativeClipboardShortcut) -> Bool)?
+    var onKeyboardFocusGained: (() -> Void)?
+    var onKeyboardFocusLost: (() -> Void)?
     var onFileDragEntered: (() -> Void)?
     var canAcceptFileDrop: (() -> Bool)?
     var onFileDrop: (([URL]) -> Bool)?
@@ -123,22 +195,69 @@ private final class NativeVirtualMachineView: VZVirtualMachineView {
     }
 
     override func keyDown(with event: NSEvent) {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if !event.isARepeat, modifiers.contains(.command) {
-            let shortcut: NativeClipboardShortcut?
-            switch event.keyCode {
-            case 8:
-                shortcut = .copy
-            case 9:
-                shortcut = .paste
-            default:
-                shortcut = nil
-            }
-            if let shortcut, onClipboardShortcut?(shortcut) == true {
-                return
-            }
+        if handleFullScreenShortcut(event) { return }
+        if let shortcut = NativeClipboardShortcut.matching(event),
+            onClipboardShortcut?(shortcut) == true {
+            return
         }
         super.keyDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleFullScreenShortcut(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    private func handleFullScreenShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.keyCode == 3,
+            event.modifierFlags.intersection([.command, .control, .option, .shift])
+                == [.command, .control], let window
+        else { return false }
+        // Virtualization can consume key equivalents before the host menu sees
+        // them. Keep the fullscreen escape available without forwarding it.
+        if !event.isARepeat { window.toggleFullScreen(nil) }
+        return true
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { onKeyboardFocusGained?() }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { onKeyboardFocusLost?() }
+        return resigned
+    }
+
+    func deliverCapturedKey(_ event: NSEvent) {
+        // Bypass host menus and clipboard synchronization while captured.
+        switch event.type {
+        case .keyDown: super.keyDown(with: event)
+        case .keyUp: super.keyUp(with: event)
+        case .flagsChanged: super.flagsChanged(with: event)
+        default: break
+        }
+    }
+
+    func sendGuestClipboardShortcut(_ character: Character) throws {
+        guard let window, virtualMachine != nil else {
+            throw VMDisplayPresenterError.virtualMachineUnavailable
+        }
+        window.makeFirstResponder(self)
+        for event in try GuestClipboardKeyboard.events(
+            for: character, windowNumber: window.windowNumber
+        ) {
+            // Deliver to Virtualization's view directly. Calling our override
+            // would recursively start another host clipboard operation.
+            switch event.type {
+            case .flagsChanged: super.flagsChanged(with: event)
+            case .keyDown: super.keyDown(with: event)
+            case .keyUp: super.keyUp(with: event)
+            default: break
+            }
+        }
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -204,7 +323,7 @@ private extension NSToolbarItem.Identifier {
 final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDelegate,
     NSApplicationDelegate, NSToolbarDelegate
 {
-    private var window: NSWindow?
+    private var window: NativeVMDisplayWindow?
     private var machineView: NativeVirtualMachineView?
     private weak var virtualMachine: VZVirtualMachine?
     private var overlayView: NSVisualEffectView?
@@ -212,6 +331,9 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var overlayTask: Task<Void, Never>?
     private var resolution = VMDisplayResolution(string: "1024x768")!
     private var vmName = "Lume VM"
+    private var resizeGuestDisplay: (@MainActor (CGSize) throws -> Void)?
+    private var displayResizeTask: Task<Void, Never>?
+    private var isTransitioningFullScreen = false
     private var copyFromGuestAction: (@MainActor () async throws -> Void)?
     private var pasteIntoGuestAction: (@MainActor () async throws -> Void)?
     private var addSharedFolderAction: (@MainActor (URL, Bool) async throws -> Void)?
@@ -225,6 +347,16 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var captureSystemKeysToolbarItem: NSToolbarItem?
     private var showWindowItem: NSMenuItem?
     private var ownsApplicationRunLoop = false
+    private let keyboardCapture = NativeKeyboardCapture()
+    private var keyboardCaptureFocus = NativeKeyboardCaptureFocus()
+
+    func sendGuestClipboardShortcut(_ character: Character) throws -> Bool {
+        guard let machineView else {
+            throw VMDisplayPresenterError.virtualMachineUnavailable
+        }
+        try machineView.sendGuestClipboardShortcut(character)
+        return true
+    }
 
     func show(context: VMDisplayContext) async throws {
         guard let virtualMachine = context.virtualMachine else {
@@ -234,6 +366,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         self.virtualMachine = virtualMachine
         resolution = context.resolution
         vmName = context.vmName
+        resizeGuestDisplay = context.resizeGuestDisplay
         copyFromGuestAction = context.copyFromGuest
         pasteIntoGuestAction = context.pasteIntoGuest
         addSharedFolderAction = context.addSharedFolder
@@ -272,6 +405,13 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func hide() {
+        releaseKeyboardCaptureForFocusLoss()
+        cancelDisplayResize()
+        resizeGuestDisplay = nil
+        isTransitioningFullScreen = false
+        machineView?.onKeyboardFocusGained = nil
+        machineView?.onKeyboardFocusLost = nil
+        window?.onFullScreenChanged = nil
         overlayTask?.cancel()
         overlayTask = nil
         fileDropTask?.cancel()
@@ -338,10 +478,26 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         let container = NSView(frame: NSRect(origin: .zero, size: initialSize))
 
         let view = NativeVirtualMachineView(frame: container.bounds)
-        view.autoresizingMask = [.width, .height]
-        // Keep fixed scaling until native/VNC dynamic-resolution coexistence is validated.
-        view.automaticallyReconfiguresDisplay = false
+        NativeVMDisplayLayout.embed(view, in: container)
         view.capturesSystemKeys = false
+        view.onKeyboardFocusGained = { [weak self] in
+            // AppKit may still be updating the window's first responder.
+            DispatchQueue.main.async { [weak self] in self?.updateAutomaticKeyboardCapture() }
+        }
+        view.onKeyboardFocusLost = { [weak self] in self?.releaseKeyboardCaptureForFocusLoss() }
+        keyboardCapture.hasFocus = { [weak self, weak view] in
+            guard let self, let view, let window = self.window else { return false }
+            return NSApplication.shared.isActive && window.isKeyWindow
+                && window.firstResponder === view && window.attachedSheet == nil
+                && NSApplication.shared.modalWindow == nil && view.virtualMachine != nil
+                && RunLoop.current.currentMode != .eventTracking
+        }
+        keyboardCapture.deliver = { [weak view] event in view?.deliverCapturedKey(event) }
+        keyboardCapture.didStop = { [weak self] message in
+            if self?.keyboardCapture.hasFocus() == false { self?.keyboardCaptureFocus.reset() }
+            self?.updateKeyboardCaptureUI()
+            self?.showOverlay(message)
+        }
         view.onClipboardShortcut = { [weak self] shortcut in
             guard let self else { return false }
             switch shortcut {
@@ -374,8 +530,6 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             requestFileDrop(urls)
             return true
         }
-        container.addSubview(view)
-
         let overlayView = NSVisualEffectView()
         overlayView.translatesAutoresizingMaskIntoConstraints = false
         overlayView.material = .hudWindow
@@ -406,16 +560,18 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             overlayLabel.centerYAnchor.constraint(equalTo: overlayView.centerYAnchor),
         ])
 
-        let window = NSWindow(
+        let window = NativeVMDisplayWindow(
             contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
+        window.configuredDisplaySizeInPixels = NSSize(
+            width: resolution.width, height: resolution.height)
+        window.onFullScreenChanged = { [weak self] in self?.fullScreenStateDidChange() }
         window.title = "Lume — \(vmName)"
         window.subtitle = "System keys remain with host"
         window.contentView = container
-        window.contentAspectRatio = NSSize(width: resolution.width, height: resolution.height)
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.collectionBehavior.insert(.fullScreenPrimary)
@@ -450,10 +606,54 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     private func attachAndShow() {
         guard let window, let machineView, let virtualMachine else { return }
+        machineView.automaticallyReconfiguresDisplay = resizeGuestDisplay == nil
         machineView.virtualMachine = virtualMachine
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(machineView)
         NSApplication.shared.activate(ignoringOtherApps: true)
+        scheduleDisplayResize()
+    }
+
+    private func cancelDisplayResize() {
+        displayResizeTask?.cancel()
+        displayResizeTask = nil
+    }
+
+    private func scheduleDisplayResize() {
+        cancelDisplayResize()
+        guard resizeGuestDisplay != nil, window != nil, !isTransitioningFullScreen else { return }
+
+        // Programmatic resizes and backing-scale changes can arrive in bursts.
+        // Let AppKit finish laying out the view before changing the guest mode.
+        displayResizeTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(100))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.resizeDisplayToFit()
+        }
+    }
+
+    private func resizeDisplayToFit() {
+        displayResizeTask = nil
+        guard let resizeGuestDisplay, let window, !window.inLiveResize,
+            !isTransitioningFullScreen, let machineView, machineView.virtualMachine != nil
+        else { return }
+
+        window.contentView?.layoutSubtreeIfNeeded()
+        let backingSize = machineView.convertToBacking(machineView.bounds).size
+        let size = CGSize(width: backingSize.width.rounded(), height: backingSize.height.rounded())
+        guard size.width > 0, size.height > 0 else { return }
+        do {
+            try resizeGuestDisplay(size)
+        } catch {
+            Logger.error("Could not resize native guest display", metadata: [
+                "size": "\(Int(size.width))x\(Int(size.height))",
+                "error": error.localizedDescription,
+            ])
+        }
     }
 
     private func installMenu(in application: NSApplication) {
@@ -498,6 +698,18 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         pasteItem.toolTip = "Copy this Mac's clipboard into the VM, then send Command-V"
         pasteItem.target = self
         editMenu.addItem(pasteItem)
+
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        viewItem.submenu = viewMenu
+        mainMenu.addItem(viewItem)
+        let fullScreenItem = NSMenuItem(
+            title: "Enter Full Screen",
+            action: #selector(NSWindow.toggleFullScreen(_:)),
+            keyEquivalent: "f"
+        )
+        fullScreenItem.keyEquivalentModifierMask = [.control, .command]
+        viewMenu.addItem(fullScreenItem)
 
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
@@ -550,6 +762,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
         let panel = NSOpenPanel()
         panel.title = "Share a Folder with \(vmName)"
+        panel.message = "Lume will share this folder whenever this VM starts."
         panel.prompt = "Share"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -574,6 +787,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
                 do {
                     try await addSharedFolderAction(url, readOnly)
                     self?.showOverlay("Shared in /Volumes/My Shared Files")
+                } catch VMError.sharedFolderNotRemembered {
+                    self?.showOverlay(VMError.sharedFolderNotRemembered.localizedDescription)
                 } catch {
                     Logger.error(
                         "Native shared-folder action failed",
@@ -732,18 +947,103 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     @objc private func toggleSystemKeyCapture(_ sender: Any?) {
-        let shouldCapture = !(machineView?.capturesSystemKeys ?? false)
-        machineView?.capturesSystemKeys = shouldCapture
-        captureSystemKeysItem?.state = shouldCapture ? .on : .off
-        captureSystemKeysToolbarItem?.label = shouldCapture ? "Release Keys" : "Capture Keys"
-        captureSystemKeysToolbarItem?.toolTip = shouldCapture
-            ? "Return system shortcuts to the host (⇧⌘K)"
-            : "Send system shortcuts to the VM (⇧⌘K)"
-        window?.subtitle = shouldCapture
-            ? "System keys captured — ⇧⌘K to release"
+        if keyboardCapture.isActive {
+            releaseKeyboardCapture()
+            showOverlay("Keyboard capture disabled")
+            return
+        }
+        guard let machineView, machineView.virtualMachine != nil,
+            window?.makeFirstResponder(machineView) == true else { return }
+        do {
+            try keyboardCapture.start()
+            updateKeyboardCaptureUI()
+            showOverlay("Keyboard capture enabled — ⇧⌘K to release")
+        } catch {
+            updateKeyboardCaptureUI()
+            let alert = NSAlert()
+            alert.messageText = "Keyboard capture unavailable"
+            alert.informativeText = error.localizedDescription
+            if let window { alert.beginSheetModal(for: window) }
+        }
+    }
+
+    private func releaseKeyboardCapture() {
+        keyboardCapture.stop()
+        updateKeyboardCaptureUI()
+    }
+
+    private func releaseKeyboardCaptureForFocusLoss() {
+        keyboardCaptureFocus.reset()
+        releaseKeyboardCapture()
+    }
+
+    private func updateAutomaticKeyboardCapture() {
+        guard keyboardCaptureFocus.update(
+            isFullScreen: window?.isDisplayFullScreen == true,
+            hasFocus: keyboardCapture.hasFocus()), !keyboardCapture.isActive
+        else { return }
+        do {
+            try keyboardCapture.start(promptForAccessibility: false)
+            updateKeyboardCaptureUI()
+            showOverlay("Keyboard capture enabled — ⇧⌘K to release")
+        } catch {
+            updateKeyboardCaptureUI()
+            if case NativeKeyboardCapture.CaptureError.accessibilityRequired = error {
+                showOverlay("Capture Keys needs Accessibility access")
+            } else {
+                showOverlay("Keyboard capture unavailable — use Capture Keys")
+            }
+        }
+    }
+
+    private func fullScreenStateDidChange() {
+        isTransitioningFullScreen = false
+        scheduleDisplayResize()
+        if window?.isDisplayFullScreen == true {
+            updateAutomaticKeyboardCapture()
+        } else {
+            releaseKeyboardCaptureForFocusLoss()
+        }
+    }
+
+    private func updateKeyboardCaptureUI() {
+        let captured = keyboardCapture.isActive
+        machineView?.capturesSystemKeys = captured
+        captureSystemKeysItem?.state = captured ? .on : .off
+        captureSystemKeysToolbarItem?.label = captured ? "Release Keys" : "Capture Keys"
+        captureSystemKeysToolbarItem?.toolTip = captured
+            ? "Return keyboard shortcuts to the host (⇧⌘K)"
+            : "Capture keyboard shortcuts for the VM (⇧⌘K; requires Accessibility access)"
+        window?.subtitle = captured
+            ? "Keyboard captured — ⇧⌘K to release"
             : "System keys remain with host"
-        showOverlay(shouldCapture ? "Keyboard capture enabled" : "Keyboard capture disabled")
-        window?.makeFirstResponder(machineView)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { updateAutomaticKeyboardCapture() }
+    func applicationDidBecomeActive(_ notification: Notification) { updateAutomaticKeyboardCapture() }
+    func windowDidResize(_ notification: Notification) {
+        if window?.inLiveResize == false { scheduleDisplayResize() }
+    }
+    func windowWillStartLiveResize(_ notification: Notification) { cancelDisplayResize() }
+    func windowDidEndLiveResize(_ notification: Notification) { scheduleDisplayResize() }
+    func windowDidChangeBackingProperties(_ notification: Notification) { scheduleDisplayResize() }
+    func windowWillEnterFullScreen(_ notification: Notification) { beginFullScreenTransition() }
+    func windowWillExitFullScreen(_ notification: Notification) { beginFullScreenTransition() }
+    func windowDidEnterFullScreen(_ notification: Notification) { fullScreenStateDidChange() }
+    func windowDidExitFullScreen(_ notification: Notification) { fullScreenStateDidChange() }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { fullScreenStateDidChange() }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { fullScreenStateDidChange() }
+    func windowDidResignKey(_ notification: Notification) { releaseKeyboardCaptureForFocusLoss() }
+    func windowWillBeginSheet(_ notification: Notification) { releaseKeyboardCaptureForFocusLoss() }
+    func applicationDidResignActive(_ notification: Notification) { releaseKeyboardCaptureForFocusLoss() }
+
+    private func beginFullScreenTransition() {
+        isTransitioningFullScreen = true
+        cancelDisplayResize()
+    }
+
+    func windowDidEndSheet(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.updateAutomaticKeyboardCapture() }
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -796,7 +1096,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         case .lumeCaptureKeys:
             item.label = "Capture Keys"
             item.paletteLabel = "Capture System Keys"
-            item.toolTip = "Send system shortcuts to the VM (⇧⌘K)"
+            item.toolTip = "Capture keyboard shortcuts for the VM (⇧⌘K; requires Accessibility access)"
             item.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "Capture Keys")
             item.target = self
             item.action = #selector(toggleSystemKeyCapture(_:))
@@ -808,9 +1108,21 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        releaseKeyboardCaptureForFocusLoss()
+        cancelDisplayResize()
         machineView?.virtualMachine = nil
         sender.orderOut(nil)
         return false
+    }
+
+    func window(
+        _ window: NSWindow,
+        willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions
+    ) -> NSApplication.PresentationOptions {
+        var options = proposedOptions
+        options.remove([.hideMenuBar, .hideDock])
+        options.formUnion([.fullScreen, .autoHideMenuBar, .autoHideDock, .autoHideToolbar])
+        return options
     }
 
     func applicationShouldHandleReopen(
@@ -825,6 +1137,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        releaseKeyboardCaptureForFocusLoss()
+        cancelDisplayResize()
         // The guest lifecycle remains authoritative. A Dock Quit request hides the viewer.
         machineView?.virtualMachine = nil
         window?.orderOut(nil)

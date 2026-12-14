@@ -185,6 +185,7 @@ enum VMError: Error, LocalizedError {
     case vncDisabledConflict(String)
     case clipboardDeviceConflict
     case audioDeviceConflict
+    case sharedFolderNotRemembered
     case internalError(String)
     case unsupportedOS(String)
     case invalidDisplayResolution(String)
@@ -223,6 +224,8 @@ enum VMError: Error, LocalizedError {
             return "The clipboard device is turned off for this run, so clipboard sync cannot be enabled."
         case .audioDeviceConflict:
             return "'--no-audio-device' is an alias for '--audio-device none' and cannot be combined with '--audio-device'."
+        case .sharedFolderNotRemembered:
+            return "Shared for this session only. Lume couldn't save the folder."
         case .internalError(let message):
             return "Internal error: \(message)"
         case .unsupportedOS(let os):

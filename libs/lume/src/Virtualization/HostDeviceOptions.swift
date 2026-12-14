@@ -4,8 +4,8 @@ import Virtualization
 
 /// The sound device a run gives the guest.
 enum AudioDevice: String, CaseIterable, Codable, ExpressibleByArgument, Sendable {
-    /// A virtio sound device wired to the host's audio input and output
-    /// (lume's historic behavior).
+    /// A virtio sound device wired to the host's audio output, plus the
+    /// host's audio input when the run opts into the microphone.
     case host
     /// A virtio sound device with one output stream and no sink: the guest
     /// gets a working audio output (and its clock), but the sound is
@@ -17,15 +17,21 @@ enum AudioDevice: String, CaseIterable, Codable, ExpressibleByArgument, Sendable
     case none
 
     /// The sound device configurations to attach, empty for `none`.
-    func soundDevices() -> [VZAudioDeviceConfiguration] {
+    /// `microphone` adds a host input stream to `host`; the other devices
+    /// never have an input stream.
+    func soundDevices(microphone: Bool = false) -> [VZAudioDeviceConfiguration] {
         switch self {
         case .host:
             let sound = VZVirtioSoundDeviceConfiguration()
-            let input = VZVirtioSoundDeviceInputStreamConfiguration()
-            input.source = VZHostAudioInputStreamSource()
             let output = VZVirtioSoundDeviceOutputStreamConfiguration()
             output.sink = VZHostAudioOutputStreamSink()
-            sound.streams = [input, output]
+            if microphone {
+                let input = VZVirtioSoundDeviceInputStreamConfiguration()
+                input.source = VZHostAudioInputStreamSource()
+                sound.streams = [input, output]
+            } else {
+                sound.streams = [output]
+            }
             return [sound]
         case .nullOutput:
             let sound = VZVirtioSoundDeviceConfiguration()
@@ -53,7 +59,7 @@ enum AudioDevice: String, CaseIterable, Codable, ExpressibleByArgument, Sendable
 /// Devices that connect the guest to the host's desktop session: a virtio
 /// sound device, and a SPICE agent console port that shares the host
 /// clipboard. By default both are attached and the sound device uses the
-/// host's audio input and output. `lume run --audio-device null-output`
+/// host's audio output; `--microphone` also wires in the host's audio input. `lume run --audio-device null-output`
 /// attaches a silent output-only sound device instead, and
 /// `--audio-device none` (or `--no-audio-device`) / `--no-clipboard-device`
 /// (or the run API's `audioDevice` / `noAudioDevice` / `noClipboardDevice`)
@@ -70,8 +76,8 @@ struct HostDeviceOptions: Equatable, Sendable {
 
     /// Adds the selected host devices to `vzConfig`. A device that is not
     /// selected is not created at all, so the guest never sees it.
-    func apply(to vzConfig: VZVirtualMachineConfiguration) {
-        vzConfig.audioDevices = audio.soundDevices()
+    func apply(to vzConfig: VZVirtualMachineConfiguration, microphone: Bool = false) {
+        vzConfig.audioDevices = audio.soundDevices(microphone: microphone)
 
         if clipboard {
             let console = VZVirtioConsoleDeviceConfiguration()

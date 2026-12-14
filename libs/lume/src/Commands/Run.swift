@@ -114,9 +114,12 @@ struct Run: AsyncParsableCommand {
 
     @Option(
         name: .customLong("audio-device"),
-        help: "Sound device for the guest: 'host' (default; host audio input and output), 'null-output' (an output-only device that discards the sound: guest apps can play audio, nothing reaches the host speakers, and there is no microphone), or 'none' (no sound device)."
+        help: "Sound device for the guest: 'host' (default; host audio output, plus host input with --microphone), 'null-output' (an output-only device that discards the sound: guest apps can play audio, nothing reaches the host speakers, and there is no microphone), or 'none' (no sound device)."
     )
     var audioDevice: AudioDevice?
+
+    @Flag(help: "Enable host microphone input for the VM (disabled by default)")
+    var microphone: Bool = false
 
     @Flag(
         name: .customLong("no-audio-device"),
@@ -292,6 +295,7 @@ struct Run: AsyncParsableCommand {
             additionalDiskPaths: parsedAdditionalDisks.isEmpty ? nil : parsedAdditionalDisks,
             networkMode: parsedNetworkMode,
             clipboard: clipboard,
+            microphone: microphone,
             vncPolicy: vnc,
             hostDevices: hostDevices,
             guestTimePort: timeVsock,

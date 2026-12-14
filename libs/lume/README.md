@@ -26,6 +26,21 @@ tracked in [#2155](https://github.com/trycua/cua/issues/2155).
 To use the other built-in preset, replace `tahoe` with `sequoia` in the
 `--unattended` option and choose a matching VM name.
 
+## Microphone access
+
+VM speaker output is enabled by default. Host microphone input is disabled for
+both macOS and Linux guests, including headless and detached runs. Enable it for
+an individual run only when needed:
+
+```bash
+lume run macos-tahoe --microphone
+```
+
+For the HTTP run endpoint, pass `"microphone": true` in the request body; for the
+`lume_run_vm` MCP tool, pass `microphone: true`. Omitting the option or passing
+`false` keeps microphone input disabled. This setting is not saved in VM config.
+Restart an already running VM with the updated build to apply the new default.
+
 ## Optional dependencies
 
 The `lume sip` command uses `vncdotool` to control macOS Recovery over VNC.

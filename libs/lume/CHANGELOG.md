@@ -66,6 +66,13 @@
 * **lume:** verify VM owner before stopping ([524b7c4](https://github.com/trycua/cua/commit/524b7c43276fef51f9f01d9d74e6dfc2f6d9d519))
 * **spaces:** reach macOS VMs over vsock, not Local Network or VPN routes (CUA-3139) ([#6380](https://github.com/trycua/cua/issues/6380)) ([37af9df](https://github.com/trycua/cua/commit/37af9dffdd0a79d9bcbcee0667832272b556435a))
 
+## 0.6.2 (local build, 2026-10-13)
+
+### Bug Fixes
+
+* **lume:** use the host's SSH keys for clipboard transfers and deliver native copy/paste shortcuts without a VNC input connection (`6599a46`).
+* **lume:** fill the native fullscreen display, resize the guest with the window, and auto-hide host controls (`5a91246`).
+
 ## [0.6.1](https://github.com/trycua/cua/compare/lume-v0.6.0...lume-v0.6.1) (2026-10-04)
 
 

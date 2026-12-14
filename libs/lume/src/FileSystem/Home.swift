@@ -283,6 +283,8 @@ final class Home {
             // forwards never go to a clone.
             if fileName == sourceDir.stateVsockPath.name && !includeSavedState { continue }
             if fileName == sourceDir.vsockSessionPath.name { continue }
+            // Host folder access was granted to the source VM only.
+            if fileName == sourceDir.sharedFoldersPath.name { continue }
 
             if fileName == "disk.img" || fileName == sourceDir.statePath.name {
                 // Use clonefile(2) for disk.img (instant APFS copy-on-write)
