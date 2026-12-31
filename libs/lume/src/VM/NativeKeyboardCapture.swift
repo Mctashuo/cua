@@ -5,12 +5,15 @@ import IOKit.hidsystem
 /// Capture once per focused fullscreen visit. Duplicate AppKit notifications
 /// must not undo the user's release shortcut or retry an interrupted event tap.
 struct NativeKeyboardCaptureFocus {
+    var automaticCaptureEnabled = true
     private var wasFocusedFullScreen = false
 
     mutating func update(isFullScreen: Bool, hasFocus: Bool) -> Bool {
         let isFocusedFullScreen = isFullScreen && hasFocus
+        // Track visits even when disabled. Enabling the preference mid-visit
+        // must not let a duplicate focus notification start capture.
         defer { wasFocusedFullScreen = isFocusedFullScreen }
-        return isFocusedFullScreen && !wasFocusedFullScreen
+        return automaticCaptureEnabled && isFocusedFullScreen && !wasFocusedFullScreen
     }
 
     mutating func reset() {
