@@ -11,6 +11,18 @@ struct SharedDirectory: Codable, Sendable {
     var string: String {
         return "\(hostPath):\(tag):\(readOnly ? "ro" : "rw")"
     }
+
+    /// Whether both name one host directory, also through another letter case
+    /// or a symbolic link.
+    func isSameDirectory(as other: SharedDirectory) -> Bool {
+        var mine = stat()
+        var theirs = stat()
+        if stat(hostPath, &mine) == 0, stat(other.hostPath, &theirs) == 0 {
+            return mine.st_dev == theirs.st_dev && mine.st_ino == theirs.st_ino
+        }
+        return URL(fileURLWithPath: hostPath).standardizedFileURL.path
+            == URL(fileURLWithPath: other.hostPath).standardizedFileURL.path
+    }
 }
 
 // MARK: - VMConfig

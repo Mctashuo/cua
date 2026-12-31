@@ -412,6 +412,17 @@ public final class SystemSSHClient: Sendable {
             "-o", "ConnectTimeout=5",
             "-o", "ServerAliveInterval=5",
             "-o", "ServerAliveCountMax=2",
+            // The user's SSH config supplies keys and host trust. It must not
+            // send the clipboard to another machine or open anything else.
+            "-o", "HostName=\(host)",
+            "-o", "ProxyCommand=none",
+            "-o", "ProxyJump=none",
+            "-o", "ControlMaster=no",
+            "-o", "ControlPath=none",
+            "-o", "ClearAllForwardings=yes",
+            "-o", "ForwardAgent=no",
+            "-o", "ForwardX11=no",
+            "-o", "PermitLocalCommand=no",
             "--", "\(user)@\(host)", "/bin/sh", "-s",
         ]
         return process

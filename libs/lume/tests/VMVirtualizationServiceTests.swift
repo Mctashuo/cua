@@ -30,6 +30,20 @@ func testSharedDirectoryGrouping() throws {
 }
 
 @MainActor
+@Test("The live automount device keeps its place with and without shared folders")
+func testLiveShareDeviceOrder() throws {
+    let automount = VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag
+    let config = SharedDirectory(hostPath: "/tmp/config", tag: "lume-config", readOnly: true)
+    let folder = SharedDirectory(hostPath: "/tmp/folder", tag: automount, readOnly: false)
+    for shares in [[config], [folder, config]] {
+        let tags = BaseVirtualizationService.createDirectorySharingDevices(
+            sharedDirectories: shares, withLiveUpdatePlaceholder: true
+        ).map { ($0 as? VZVirtioFileSystemDeviceConfiguration)?.tag }
+        #expect(tags == ["lume-config", automount])
+    }
+}
+
+@MainActor
 @Test("Only live macOS automount shares receive the placeholder")
 func testLiveSharePlaceholderScope() throws {
     let tag = VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag

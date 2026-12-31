@@ -421,7 +421,8 @@ func testCloneWithSavedState() throws {
             machineIdentifier: sourceMachineIdentifier
         ))
 
-    try sourceDir.rememberSharedFolder(
+    let store = SharedFolderStore(directory: tempHomeDir.appendingPathComponent("host-settings"))
+    try VMDirectory(sourceDir.dir, sharedFolderStore: store).rememberSharedFolder(
         SharedDirectory(hostPath: tempHomeDir.path, tag: "test-share", readOnly: false))
 
     try controller.clone(name: "warm", newName: "space-1", withSavedState: true)
@@ -430,7 +431,7 @@ func testCloneWithSavedState() throws {
     #expect(try Data(contentsOf: stateful.statePath.url) == state)
     #expect(statefulConfig.macAddress == sourceMacAddress)
     #expect(statefulConfig.machineIdentifier == sourceMachineIdentifier)
-    #expect(try stateful.loadSharedFolders().isEmpty)
+    #expect(try store.load(for: stateful).isEmpty)
     #expect(!FileManager.default.fileExists(atPath: stateful.statePath.path + ".partial"))
     #expect(try controller.getDetails(name: "space-1").savedState == true)
 

@@ -67,7 +67,10 @@ func nativeClipboardShortcutsBypassVNC() async throws {
 private func makeDisplayTestDirectory() throws -> (URL, VMDirectory, VMDirContext) {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-  let directory = VMDirectory(Path(root.path))
+  // Beside the VM directory's files only in this test; hosts keep it apart.
+  let directory = VMDirectory(
+    Path(root.path),
+    sharedFolderStore: SharedFolderStore(directory: root.appendingPathComponent("host-settings")))
   try Data(repeating: 0, count: 1024).write(to: directory.diskPath.url)
   try Data(repeating: 0, count: 1024).write(to: directory.nvramPath.url)
 
@@ -163,7 +166,10 @@ func nativeSharedFoldersAreRemembered() async throws {
     vncServiceFactory: { MockVNCService(vmDirectory: $0) },
     displayPresenterFactory: { _, _ in secondPresenter }
   )
-  let override = SharedDirectory(hostPath: overridden.path, tag: tag, readOnly: false)
+  // A link names the same directory, so this run's mode still wins.
+  let alias = root.appendingPathComponent("alias")
+  try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: overridden)
+  let override = SharedDirectory(hostPath: alias.path, tag: tag, readOnly: false)
   let secondRun = Task {
     try await secondVM.run(
       displayMode: .none, sharedDirectories: [override], mount: nil, vncPolicy: .disabled)
@@ -171,7 +177,7 @@ func nativeSharedFoldersAreRemembered() async throws {
   defer { secondRun.cancel() }
   try await waitUntil { secondPresenter.showCount == 1 }
 
-  let expectedPaths = [overridden.path, readOnly.path, writable.path]
+  let expectedPaths = [alias.path, readOnly.path, writable.path]
   let expectedModes = [false, true, false]
   #expect(startupShares?.map(\.hostPath) == expectedPaths)
   #expect(startupShares?.map(\.readOnly) == expectedModes)

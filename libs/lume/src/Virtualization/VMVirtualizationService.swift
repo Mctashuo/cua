@@ -483,8 +483,14 @@ class BaseVirtualizationService: VMVirtualizationService {
         let automountTag = VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag
         // Sorted by tag: a saved machine state restores only into the same
         // devices in the same order, so the order must not depend on
-        // dictionary iteration.
-        return grouped.sorted { $0.key < $1.key }.map { tag, directories in
+        // dictionary iteration. The live automount device is always there and
+        // always last, whether or not a folder is shared at start.
+        var ordered = grouped.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+        if withLiveUpdatePlaceholder {
+            ordered.removeAll { $0.0 == automountTag }
+            ordered.append((automountTag, grouped[automountTag] ?? []))
+        }
+        return ordered.map { tag, directories in
             let device = VZVirtioFileSystemDeviceConfiguration(tag: tag)
             device.share = createDirectoryShare(
                 directories,
@@ -632,19 +638,10 @@ final class DarwinVirtualizationService: BaseVirtualizationService {
 
         // Directory sharing. Keep a populated macOS automount device available so
         // the native toolbar can replace its share while the VM is running.
-        var directorySharingDevices = createDirectorySharingDevices(
+        vzConfig.directorySharingDevices = createDirectorySharingDevices(
             sharedDirectories: config.sharedDirectories,
             withLiveUpdatePlaceholder: true
         )
-        let automountTag = VZVirtioFileSystemDeviceConfiguration.macOSGuestAutomountTag
-        if !directorySharingDevices.contains(where: {
-            ($0 as? VZVirtioFileSystemDeviceConfiguration)?.tag == automountTag
-        }) {
-            let device = VZVirtioFileSystemDeviceConfiguration(tag: automountTag)
-            device.share = createDirectoryShare([], withLiveUpdatePlaceholder: true)
-            directorySharingDevices.append(device)
-        }
-        vzConfig.directorySharingDevices = directorySharingDevices
 
         // USB Controller configuration
         if #available(macOS 15.0, *) {

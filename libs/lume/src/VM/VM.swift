@@ -732,11 +732,8 @@ class VM {
             return []
         }
 
-        let explicitPaths = Swift.Set(explicitShares.map {
-            URL(fileURLWithPath: $0.hostPath).standardizedFileURL.path
-        })
         return folders.filter { folder in
-            guard !explicitPaths.contains(folder.hostPath) else { return false }
+            guard !explicitShares.contains(where: { $0.isSameDirectory(as: folder) }) else { return false }
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: folder.hostPath, isDirectory: &isDirectory),
                   isDirectory.boolValue else {
@@ -773,7 +770,7 @@ class VM {
             readOnly: readOnly
         )
         let existing = activeSharedDirectories.filter {
-            $0.tag != tag || URL(fileURLWithPath: $0.hostPath).standardizedFileURL.path != standardizedPath
+            $0.tag != tag || !$0.isSameDirectory(as: sharedDirectory)
         }
         let updated = existing + [sharedDirectory]
 

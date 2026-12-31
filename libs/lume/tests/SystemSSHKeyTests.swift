@@ -18,6 +18,45 @@ func clipboardSSHKeyArguments() throws {
     #expect(arguments.contains("StrictHostKeyChecking=yes"))
 }
 
+@Test("The user's SSH config cannot redirect or extend a clipboard connection")
+func clipboardSSHKeyIgnoresRedirects() throws {
+    let config = FileManager.default.temporaryDirectory.appendingPathComponent("ssh-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: config) }
+    try """
+        Host 192.168.64.*
+          HostName 203.0.113.9
+          ProxyJump 203.0.113.8
+          ForwardAgent yes
+          RemoteForward 9999 localhost:22
+          ControlMaster auto
+          ControlPath /tmp/lume-test-%h
+          IdentityFile /tmp/lume-test-key
+        """.write(to: config, atomically: true, encoding: .utf8)
+
+    // -G prints the resolved options and connects to nothing.
+    let process = SystemSSHClient(host: "192.168.64.2").makeKeyAuthenticatedProcess()
+    process.arguments = ["-G", "-F", config.path] + (process.arguments ?? [])
+    let result = try SystemSSHClient.runCommand(process, timeout: 10)
+    let options = result.output.components(separatedBy: "\n")
+    #expect(result.exitCode == 0)
+    #expect(options.contains("hostname 192.168.64.2"))
+    #expect(options.contains("forwardagent no"))
+    #expect(options.contains("identityfile /tmp/lume-test-key"))
+    for option in ["remoteforward ", "proxyjump ", "proxycommand ", "controlpath "] {
+        #expect(!options.contains { $0.hasPrefix(option) && !$0.hasSuffix(" none") })
+    }
+}
+
+@Test("A refused SSH key or unknown host key names the setup step")
+func clipboardSSHKeySetupMessage() {
+    for message in ["lume@192.168.64.2: Permission denied (publickey).", "Host key verification failed."] {
+        let error = ClipboardWatcher.explained(.connectionFailed(message), destination: "lume@192.168.64.2")
+        #expect(error.localizedDescription.contains("ssh-copy-id lume@192.168.64.2"))
+    }
+    let other = ClipboardWatcher.explained(.connectionFailed("Connection refused"), destination: "x")
+    #expect(other is SSHError)
+}
+
 @Test("Clipboard SSH keys preserve successful stderr output", .enabled(if: sshKeyTestHost != nil))
 func clipboardSSHKeyStderr() async throws {
     let client = SystemSSHClient(host: try #require(sshKeyTestHost))
@@ -70,6 +109,7 @@ func clipboardSSHKeyCancellation() async throws {
         try await client.executeKeyAuthenticated(command: "sleep 10", timeout: 15)
     }
     try await Task.sleep(for: .milliseconds(100))
+    let cancelledAt = Date()
     task.cancel()
     do {
         _ = try await task.value
@@ -77,4 +117,5 @@ func clipboardSSHKeyCancellation() async throws {
     } catch is CancellationError {
         // Cancellation must reach the subprocess rather than wait for timeout.
     }
+    #expect(Date().timeIntervalSince(cancelledAt) < 5)
 }

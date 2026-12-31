@@ -41,6 +41,18 @@ For the HTTP run endpoint, pass `"microphone": true` in the request body; for th
 `false` keeps microphone input disabled. This setting is not saved in VM config.
 Restart an already running VM with the updated build to apply the new default.
 
+## Clipboard with the native macOS display
+
+Clipboard sync and the viewer's copy and paste buttons use your SSH key, never
+the guest password. Set it up once for each VM, with its address from `lume ls`:
+
+```bash
+ssh-copy-id lume@192.168.64.2
+```
+
+If SSH reports a changed host key because a new VM got an old VM's address,
+run `ssh-keygen -R 192.168.64.2` first.
+
 ## Optional dependencies
 
 The `lume sip` command uses `vncdotool` to control macOS Recovery over VNC.

@@ -8,6 +8,7 @@ enum ClipboardSyncError: LocalizedError {
     case transferFailed
     case guestCopyTimedOut
     case transferInProgress
+    case keyAccessNeeded(destination: String)
 
     var errorDescription: String? {
         switch self {
@@ -23,6 +24,8 @@ enum ClipboardSyncError: LocalizedError {
             return "The VM did not copy new content. Select something in the VM and try again."
         case .transferInProgress:
             return "Another clipboard transfer is already in progress."
+        case .keyAccessNeeded(let destination):
+            return "The VM does not accept your SSH key yet. Run 'ssh-copy-id \(destination)' in Terminal once, then try again."
         }
     }
 }
@@ -535,7 +538,7 @@ public actor ClipboardWatcher {
             } catch let error as SSHError {
                 guard case .connectionFailed = error, attempt == 0,
                       !manualTransferRequested else {
-                    throw error
+                    throw Self.explained(error, destination: "lume@\(cachedIPAddress ?? "<VM address>")")
                 }
                 cachedSSHClient = nil
                 cachedIPAddress = nil
@@ -552,6 +555,15 @@ public actor ClipboardWatcher {
         }
 
         throw ClipboardSyncError.transferFailed
+    }
+
+    /// Names the missing setup step when the guest is reachable but SSH keys
+    /// are not set up; every other error stays as it is.
+    static func explained(_ error: SSHError, destination: String) -> Error {
+        guard case .connectionFailed(let message) = error,
+            message.contains("Permission denied") || message.contains("Host key verification failed")
+        else { return error }
+        return ClipboardSyncError.keyAccessNeeded(destination: destination)
     }
 
     private func handleSyncError(_ message: String, error: Error) {
