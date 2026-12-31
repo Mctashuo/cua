@@ -59,6 +59,13 @@ extension Lume {
 // MARK: - Command Execution
 extension Lume {
     public static func main() {
+        if CommandLine.arguments.dropFirst() == [TrackpadGuardian.argument] {
+            Foundation.exit(TrackpadGuardian.run())
+        }
+        // Retry unfinished restoration even if both the VM process and its
+        // helper were killed. A live viewer protects its settings with a lock.
+        do { try TrackpadGuardian.recover() }
+        catch { Logger.error("Could not restore host trackpad gestures") }
         if let runContext = directRunContext() {
             ProcessInfo.processInfo.processName = "Lume — \(runContext.vmName)"
             do {

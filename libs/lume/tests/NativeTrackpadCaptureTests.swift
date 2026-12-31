@@ -87,7 +87,7 @@ func nativeInputToolbarPreference() throws {
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
 
-    func option(_ presenter: NativeVMDisplayPresenter) throws -> NSMenuItem {
+    func options(_ presenter: NativeVMDisplayPresenter) throws -> NSMenu {
         let toolbar = NSToolbar(identifier: "test")
         let items = presenter.toolbarDefaultItemIdentifiers(toolbar).compactMap {
             presenter.toolbar(toolbar, itemForItemIdentifier: $0, willBeInsertedIntoToolbar: true)
@@ -95,16 +95,28 @@ func nativeInputToolbarPreference() throws {
         }
         let button = try #require(items.first)
         #expect(button.action != nil)
-        return try #require(button.menu.items.first)
+        return button.menu
     }
 
     let presenter = NativeVMDisplayPresenter(preferences: preferences)
-    let item = try option(presenter)
+    let menu = try options(presenter)
+    let item = try #require(menu.items.first)
+    let exclusive = try #require(menu.items.last)
+    #expect(exclusive.state == .off)
     #expect(item.state == .on)
     let toggle = try #require(item.action)
     #expect(NSApplication.shared.sendAction(toggle, to: item.target, from: item))
     #expect(item.state == .off)
     let reopened = NativeVMDisplayPresenter(preferences: preferences)
-    let restored = try option(reopened)
-    #expect(restored.state == .off)
+    let restored = try options(reopened)
+    #expect(restored.items.first?.state == .off)
+    let optIn = try #require(exclusive.action)
+    #expect(NSApplication.shared.sendAction(optIn, to: exclusive.target, from: exclusive))
+    #expect(item.state == .on)
+    #expect(exclusive.state == .on)
+    let next = NativeVMDisplayPresenter(preferences: preferences)
+    let nextMenu = try options(next)
+    #expect(nextMenu.items.last?.state == .on)
+    #expect(NSApplication.shared.sendAction(toggle, to: item.target, from: item))
+    #expect(exclusive.state == .off)
 }

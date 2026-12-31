@@ -148,6 +148,23 @@ Space, up for Mission Control and down for application windows. These actions
 depend on the guest's keyboard shortcuts. macOS can reserve a gesture for the
 host or cancel it before the viewer receives it.
 
+**Exclusive Trackpad Mode** is an optional setting for native macOS viewers.
+It defaults to off. Selecting it enables advanced gestures, and turning off
+advanced gestures clears the exclusive setting. While capture is active, the
+Mac temporarily disables three-finger drag, three- and four-finger desktop
+swipes, multi-finger pinch and the right-edge Notification Center swipe.
+These changes affect the host account. Clicks, two-finger scrolling, pinch zoom
+and rotation keep their existing settings. Disabling a host action does not
+create an equivalent guest action.
+
+A separate Lume helper saves the affected values in
+`~/Library/Application Support/com.trycua.lume/Trackpad/original.plist` before
+making changes. It restores them on release, focus loss or viewer exit, including
+a viewer crash. If both processes die, the next Lume invocation retries recovery.
+Leave the recovery file in place until restoration succeeds. Only one viewer
+can hold the lock. This mode uses the private macOS Trackpad settings backend
+and checks the live device. If unavailable, normal input capture continues.
+
 Run `swift test` for hermetic routing, modifier, and release tests. These tests do
 not install an event tap or send input to the desktop. For manual verification,
 use a disposable VM started by the candidate build with `--display native`:

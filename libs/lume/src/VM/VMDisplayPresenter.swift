@@ -372,6 +372,10 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var captureInputItem: NSMenuItem?
     private var captureInputToolbarItem: NSMenuToolbarItem?
     private var gestureMenuItem: NSMenuItem?
+    private var exclusiveMenuItem: NSMenuItem?
+    private let exclusiveTrackpad = ExclusiveTrackpad()
+    private static let exclusivePreference = "ExclusiveTrackpadMode"
+    private var exclusiveEnabled: Bool
     private var isMacOSGuest = false
     private static let gesturePreference = "CaptureAdvancedTrackpadGestures"
     private let preferences: UserDefaults
@@ -384,7 +388,18 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     init(preferences: UserDefaults = .standard) {
         self.preferences = preferences
         advancedGestures = preferences.object(forKey: Self.gesturePreference) as? Bool ?? true
+        exclusiveEnabled = preferences.bool(forKey: Self.exclusivePreference)
         super.init()
+        exclusiveTrackpad.onChange = { [weak self] state in
+            self?.updateCaptureSubtitle()
+            switch state {
+            case .unavailable:
+                self?.showOverlay("Exclusive mode unavailable — using normal capture")
+            case .restoreFailed:
+                self?.showOverlay("Couldn’t restore gestures. Reopen Lume.", automaticallyHides: false)
+            default: break
+            }
+        }
     }
 
     func sendGuestClipboardShortcut(_ character: Character) throws -> Bool {
@@ -481,6 +496,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         captureInputItem = nil
         captureInputToolbarItem = nil
         gestureMenuItem = nil
+        exclusiveMenuItem = nil
         showWindowItem = nil
 
         let application = NSApplication.shared
@@ -778,6 +794,9 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         let gestures = makeGestureMenuItem()
         windowMenu.addItem(gestures)
         gestureMenuItem = gestures
+        let exclusive = makeExclusiveMenuItem()
+        windowMenu.addItem(exclusive)
+        exclusiveMenuItem = exclusive
 
         application.mainMenu = mainMenu
         application.windowsMenu = windowMenu
@@ -998,8 +1017,33 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         return item
     }
 
+    private func makeExclusiveMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(
+            title: "Exclusive Trackpad Mode",
+            action: #selector(toggleExclusiveTrackpad(_:)), keyEquivalent: "")
+        item.target = self
+        item.state = exclusiveEnabled ? .on : .off
+        item.toolTip = "Temporarily disable host swipes, multi-finger pinch and three-finger drag while capturing."
+        item.isHidden = !isMacOSGuest
+        return item
+    }
+
+    @objc private func toggleExclusiveTrackpad(_ sender: Any?) {
+        exclusiveEnabled.toggle()
+        preferences.set(exclusiveEnabled, forKey: Self.exclusivePreference)
+        if exclusiveEnabled && !advancedGestures {
+            advancedGestures = true
+            preferences.set(true, forKey: Self.gesturePreference)
+        }
+        updateInputCaptureUI()
+    }
+
     @objc private func toggleAdvancedGestures(_ sender: Any?) {
         advancedGestures.toggle()
+        if !advancedGestures && exclusiveEnabled {
+            exclusiveEnabled = false
+            preferences.set(false, forKey: Self.exclusivePreference)
+        }
         preferences.set(advancedGestures, forKey: Self.gesturePreference)
         updateInputCaptureUI()
     }
@@ -1076,8 +1120,22 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             : "Capture keyboard and trackpad input (⇧⌘K, requires Accessibility access)"
         gestureMenuItem?.state = advancedGestures ? .on : .off
         captureInputToolbarItem?.menu.items.first?.state = advancedGestures ? .on : .off
-        let mode = advancedGestures ? "Input captured" : "Basic input captured"
-        window?.subtitle = captured ? "\(mode) — ⇧⌘K to release" : "System keys remain with host"
+        exclusiveMenuItem?.state = exclusiveEnabled ? .on : .off
+        captureInputToolbarItem?.menu.items.last?.state = exclusiveEnabled ? .on : .off
+        exclusiveTrackpad.setEnabled(captured && advancedGestures && exclusiveEnabled && isMacOSGuest)
+        updateCaptureSubtitle()
+    }
+
+    private func updateCaptureSubtitle() {
+        let mode: String
+        switch exclusiveTrackpad.state {
+        case .starting: mode = "Starting exclusive capture"
+        case .active: mode = "Exclusive trackpad"
+        case .restoreFailed: mode = "Check host gestures"
+        case .unavailable, .off: mode = advancedGestures ? "Input captured" : "Basic input captured"
+        }
+        window?.subtitle = keyboardCapture.isActive
+            ? "\(mode) — ⇧⌘K to release" : "System keys remain with host"
     }
 
     func windowDidBecomeKey(_ notification: Notification) { updateAutomaticInputCapture() }
@@ -1124,6 +1182,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             let item = NSMenuToolbarItem(itemIdentifier: itemIdentifier)
             item.menu = NSMenu()
             item.menu.addItem(makeGestureMenuItem())
+            item.menu.addItem(makeExclusiveMenuItem())
             item.label = "Capture Input"
             item.paletteLabel = "Capture Input"
             item.toolTip = "Capture keyboard and trackpad input (⇧⌘K, requires Accessibility access)"
