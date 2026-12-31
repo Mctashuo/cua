@@ -502,7 +502,8 @@ class VM {
             // Attach VZVirtualMachineView only once the guest has entered its live state.
             // Attaching a native view to a stopped VM can leave its display black.
             let resizeGuestDisplay: (@MainActor (CGSize) throws -> Void)?
-            if getOSType().caseInsensitiveCompare("macOS") == .orderedSame {
+            let isMacOSGuest = getOSType().caseInsensitiveCompare("macOS") == .orderedSame
+            if isMacOSGuest {
                 resizeGuestDisplay = { try service.resizeMacDisplay(to: $0) }
             } else {
                 resizeGuestDisplay = nil
@@ -512,6 +513,7 @@ class VM {
                 vncURL: vncInfo,
                 resolution: vmDirContext.config.display,
                 vmName: vmDirContext.name,
+                isMacOSGuest: isMacOSGuest,
                 resizeGuestDisplay: resizeGuestDisplay,
                 copyFromGuest: { [weak self] in
                     guard let self else { throw ClipboardSyncError.unavailable }

@@ -74,6 +74,30 @@ final class NativeKeyboardCaptureSession {
         return .consumed
     }
 
+    // Deliver only to Virtualization. Never post a shortcut to the host or
+    // disturb a real chord (including a physically held Control key).
+    func performSwipe(_ action: NativeTrackpadSwipe.Action) {
+        guard isActive, pressedKeys.isEmpty,
+            modifiers.intersection([.control, .command, .shift, .option]).isEmpty
+        else { return }
+        let control = NSEvent.ModifierFlags.control.union(
+            NSEvent.ModifierFlags(rawValue: UInt(NX_DEVICELCTLKEYMASK)))
+        let flags = control.union([.numericPad, .function])
+        let character: String
+        switch action {
+        case .previousSpace: character = "\u{f702}"
+        case .nextSpace: character = "\u{f703}"
+        case .appWindows: character = "\u{f701}"
+        case .missionControl: character = "\u{f700}"
+        }
+        send(type: .flagsChanged, code: 59, flags: control)
+        send(type: .keyDown, code: action.rawValue, flags: flags,
+             characters: character, unmodifiedCharacters: character)
+        send(type: .keyUp, code: action.rawValue, flags: flags,
+             characters: character, unmodifiedCharacters: character)
+        send(type: .flagsChanged, code: 59, flags: [])
+    }
+
     func stop() {
         guard isActive else { return }
         isActive = false
@@ -163,10 +187,10 @@ final class NativeKeyboardCapture {
             switch self {
             case .accessibilityRequired:
                 return
-                    "Allow Lume in System Settings → Privacy & Security → Accessibility, then try Capture Keys again."
+                    "Allow Lume in System Settings → Privacy & Security → Accessibility, then try Capture Input again."
             case .eventTapUnavailable:
                 return
-                    "macOS could not enable keyboard capture. System shortcuts remain with the host."
+                    "macOS could not enable input capture. System shortcuts remain with the host."
             }
         }
     }
@@ -181,7 +205,7 @@ final class NativeKeyboardCapture {
     func start(promptForAccessibility: Bool = true) throws {
         guard !isActive else { return }
         // Automatic capture checks existing access silently. Only the explicit
-        // Capture Keys action may ask macOS to show its permission prompt.
+        // Capture Input action may ask macOS to show its permission prompt.
         let trusted: Bool
         if promptForAccessibility {
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
@@ -225,6 +249,11 @@ final class NativeKeyboardCapture {
         CGEvent.tapEnable(tap: tap, enable: true)
     }
 
+    func performSwipe(_ action: NativeTrackpadSwipe.Action) {
+        guard isActive, hasFocus() else { return }
+        session?.performSwipe(action)
+    }
+
     func stop() {
         eventTap = nil
         session?.stop()
@@ -234,25 +263,25 @@ final class NativeKeyboardCapture {
     private func filter(type: CGEventType, event: CGEvent) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             stop()
-            didStop("Keyboard capture was interrupted — enable Capture Keys to retry")
+            didStop("Input capture was interrupted — enable Capture Input to retry")
             return false
         }
         guard isActive else { return false }
         guard hasFocus() else {
             stop()
-            didStop("Keyboard capture released")
+            didStop("Input capture released")
             return false
         }
         guard let keyEvent = NSEvent(cgEvent: event) else {
             stop()
-            didStop("Keyboard capture could not read an event and was released")
+            didStop("Input capture could not read an event and was released")
             return false
         }
         switch session?.handle(keyEvent) {
         case .consumed: return true
         case .release:
             stop()
-            didStop("Keyboard capture disabled")
+            didStop("Input capture disabled")
             return true
         default: return false
         }

@@ -119,21 +119,34 @@ and boot without Setup Assistant. Tahoe is the currently verified preset;
 Sequoia's remaining Accessibility-step issue is tracked in
 [#2155](https://github.com/trycua/cua/issues/2155).
 
-## Native keyboard capture verification
+## Native input capture verification
 
-The native viewer's **Capture Keys** action requires macOS Accessibility access
+The native viewer's **Capture Input** action requires macOS Accessibility access
 for the running Lume application. Capture forwards ordinary keyboard events
 directly to the guest, including Command-C/V; host clipboard transfer remains
 available through the toolbar. Command-Shift-K is reserved to release capture.
 Both native fullscreen modes automatically capture keys when the guest viewer
 gains focus, including when entering fullscreen or switching back from another
 app or Space. Automatic capture uses existing Accessibility access without
-prompting; use **Capture Keys** to grant missing access. Releasing capture keeps
+prompting; use **Capture Input** to grant missing access. Releasing capture keeps
 it off until you switch away and back, reenter fullscreen, or select **Capture
-Keys**. Capture also releases on focus loss, sheets, leaving fullscreen, window
+Input**. Capture also releases on focus loss, sheets, leaving fullscreen, window
 closure, or event-tap failure.
 It does not promise exclusive access to media keys, protected system input, or
 input intercepted by a lower-level keyboard remapper.
+
+The arrow beside **Capture Input** and the **Window** menu both offer
+**Capture Advanced Trackpad Gestures**. This preference defaults to on and
+persists across launches. During capture, turn it off to suppress pinch, smart
+zoom, rotation, Quick Look and swipe actions. Clicks, dragging and scrolling
+continue through the native VM view. Releasing input restores normal native
+gesture handling.
+
+For macOS guests, completed three- or four-finger swipes send Control–Arrow
+directly to the guest. Swipe left for the next Space, right for the previous
+Space, up for Mission Control and down for application windows. These actions
+depend on the guest's keyboard shortcuts. macOS can reserve a gesture for the
+host or cancel it before the viewer receives it.
 
 Run `swift test` for hermetic routing, modifier, and release tests. These tests do
 not install an event tap or send input to the desktop. For manual verification,
@@ -155,9 +168,13 @@ use a disposable VM started by the candidate build with `--display native`:
    already active when the viewer becomes key. Release with Command-Shift-K and
    verify capture stays off until switching away and back or reentering fullscreen.
 7. Leave fullscreen and verify capture releases. In windowed mode, verify focus
-   alone does not capture keys and **Capture Keys** still works manually. With
+   alone does not capture keys and **Capture Input** still works manually. With
    Accessibility access denied, verify fullscreen activation keeps capture off
    and shows guidance without opening a permission prompt.
+8. While captured, test zoom, rotation and swipes over the guest. Toggle
+   advanced gestures off and verify only the basic pointer operations remain.
+   Verify that a three-finger drag never changes Spaces and that changing the
+   setting persists when you relaunch the viewer.
 
 Record the candidate commit/build, macOS and Lark versions, permission state,
 and both guest delivery and absence of host shortcut activation. A passing unit
@@ -175,7 +192,7 @@ Window resizing can still change the guest's live resolution; it does not change
 which fullscreen mode the saved resolution selects.
 Control-Command-F or **View → Exit Full Screen** restores the window and toolbar;
 moving the pointer to the top edge reveals the host menu bar.
-When keyboard capture is active, release it with Command-Shift-K first.
+When input capture is active, release it with Command-Shift-K first.
 
 Run `swift test` for content geometry and restoration coverage. On an unlocked
 Mac, also verify the green button and Control-Command-F enter and exit fullscreen
