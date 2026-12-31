@@ -105,6 +105,28 @@ func clipboardSSHKeyLargeTransfer() async throws {
     #expect(result.output == encoded)
 }
 
+@Test("The guest clipboard returns the text and image written to it", .enabled(if: sshKeyTestHost != nil))
+func clipboardSSHKeyRoundTrip() async throws {
+    // Replaces the guest's clipboard; the host's is not touched.
+    let client = SystemSSHClient(host: try #require(sshKeyTestHost))
+    let text = Data(String(repeating: "h\u{e9} \u{526a}\u{8d34}\u{677f}\n", count: 20_000).utf8)
+    let png = try #require(Data(base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
+    for (kind, data, write) in [
+        ("TEXT", text, ClipboardWatcher.guestTextWriteCommand(text)),
+        ("IMAGE", png, ClipboardWatcher.guestImageWriteCommand(png)),
+    ] {
+        let written = try await client.executeKeyAuthenticated(
+            command: ClipboardWatcher.confirmedWriteCommand(write), timeout: 30)
+        #expect(ClipboardWatcher.confirmsWrite(written), "\(kind): \(written.output)")
+        let read = try await client.executeKeyAuthenticated(
+            command: ClipboardWatcher.guestReadCommand(), timeout: 30)
+        let lines = read.output.split(separator: "\n")
+        #expect(lines.first.map(String.init) == kind)
+        #expect(lines.dropFirst().first.flatMap { Data(base64Encoded: String($0)) } == data)
+    }
+}
+
 @Test("Clipboard SSH keys respect the command timeout", .enabled(if: sshKeyTestHost != nil))
 func clipboardSSHKeyTimeout() async throws {
     let client = SystemSSHClient(host: try #require(sshKeyTestHost))

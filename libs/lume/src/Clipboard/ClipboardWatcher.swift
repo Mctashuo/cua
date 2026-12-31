@@ -312,17 +312,7 @@ public actor ClipboardWatcher {
             timeout = 10
 
         case .png(let data):
-            let encoded = data.base64EncodedString()
-            let path = "/tmp/lume-clipboard-\(UUID().uuidString).png"
-            command = """
-                base64 -D <<'LUME_CLIPBOARD_EOF' > '\(path)'
-                \(encoded)
-                LUME_CLIPBOARD_EOF
-                /usr/bin/osascript -e 'set the clipboard to (read (POSIX file "\(path)") as «class PNGf»)'
-                lume_status=$?
-                rm -f '\(path)'
-                exit $lume_status
-                """
+            command = Self.guestImageWriteCommand(data)
             timeout = 30
         }
 
@@ -373,6 +363,20 @@ public actor ClipboardWatcher {
             base64 -D <<'LUME_CLIPBOARD_EOF' | \(utf8Locale) pbcopy
             \(encoded)
             LUME_CLIPBOARD_EOF
+            """
+    }
+
+    /// Puts a PNG image on the guest's clipboard.
+    static func guestImageWriteCommand(_ png: Data) -> String {
+        let path = "/tmp/lume-clipboard-\(UUID().uuidString).png"
+        return """
+            base64 -D <<'LUME_CLIPBOARD_EOF' > '\(path)'
+            \(png.base64EncodedString())
+            LUME_CLIPBOARD_EOF
+            /usr/bin/osascript -e 'set the clipboard to (read (POSIX file "\(path)") as «class PNGf»)'
+            lume_status=$?
+            rm -f '\(path)'
+            exit $lume_status
             """
     }
 
