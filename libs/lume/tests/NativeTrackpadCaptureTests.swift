@@ -123,4 +123,10 @@ func nativeInputToolbarPreference() throws {
     next.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
     #expect(nextMenu.items.first?.state == .off)
     #expect(nextMenu.items.last?.state == .off)
+    // Also when its window stayed key while another app was in front.
+    #expect(NSApplication.shared.sendAction(optIn, to: exclusive.target, from: exclusive))
+    next.applicationDidBecomeActive(
+        Notification(name: NSApplication.didBecomeActiveNotification))
+    #expect(nextMenu.items.first?.state == .on)
+    #expect(nextMenu.items.last?.state == .on)
 }

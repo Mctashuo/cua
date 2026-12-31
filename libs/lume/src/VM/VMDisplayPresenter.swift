@@ -1081,6 +1081,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     private func updateAutomaticInputCapture() {
+        // Another viewer may have changed the shared settings.
+        updateInputCaptureUI()
         guard keyboardCaptureFocus.update(
             isFullScreen: window?.isDisplayFullScreen == true,
             hasFocus: keyboardCapture.hasFocus()), !keyboardCapture.isActive
@@ -1139,11 +1141,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             ? "\(mode) — ⇧⌘K to release" : "System keys remain with host"
     }
 
-    func windowDidBecomeKey(_ notification: Notification) {
-        // Another viewer may have changed the shared settings.
-        updateInputCaptureUI()
-        updateAutomaticInputCapture()
-    }
+    func windowDidBecomeKey(_ notification: Notification) { updateAutomaticInputCapture() }
     func applicationDidBecomeActive(_ notification: Notification) { updateAutomaticInputCapture() }
     func windowDidResize(_ notification: Notification) {
         if window?.inLiveResize == false { scheduleDisplayResize() }
