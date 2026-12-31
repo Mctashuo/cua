@@ -9,6 +9,7 @@ struct VMDisplayContext {
     let vncURL: String?
     let resolution: VMDisplayResolution
     let vmName: String
+    let isMacOSGuest: Bool
     let resizeGuestDisplay: (@MainActor (CGSize) throws -> Void)?
     let copyFromGuest: (@MainActor () async throws -> Void)?
     let pasteIntoGuest: (@MainActor () async throws -> Void)?
@@ -20,6 +21,7 @@ struct VMDisplayContext {
         vncURL: String?,
         resolution: VMDisplayResolution,
         vmName: String = "Lume VM",
+        isMacOSGuest: Bool = false,
         resizeGuestDisplay: (@MainActor (CGSize) throws -> Void)? = nil,
         copyFromGuest: (@MainActor () async throws -> Void)? = nil,
         pasteIntoGuest: (@MainActor () async throws -> Void)? = nil,
@@ -30,6 +32,7 @@ struct VMDisplayContext {
         self.vncURL = vncURL
         self.resolution = resolution
         self.vmName = vmName
+        self.isMacOSGuest = isMacOSGuest
         self.resizeGuestDisplay = resizeGuestDisplay
         self.copyFromGuest = copyFromGuest
         self.pasteIntoGuest = pasteIntoGuest
@@ -175,6 +178,23 @@ enum NativeFileDrop {
 
 @MainActor
 final class NativeVirtualMachineView: VZVirtualMachineView {
+    var onSwipe: ((NativeTrackpadSwipe.Action) -> Void)?
+    var swipeTracker = NativeTrackpadSwipe()
+    private(set) var captureSwipes = false
+    private(set) var forwardsAdvancedGestures = true
+
+    func configureInputCapture(active: Bool, advancedGestures: Bool, isMacOSGuest: Bool) {
+        capturesSystemKeys = active
+        forwardsAdvancedGestures = !active || advancedGestures
+        captureSwipes = active && advancedGestures && isMacOSGuest
+        swipeTracker = NativeTrackpadSwipe()
+        if captureSwipes {
+            allowedTouchTypes.insert(.indirect)
+        } else {
+            allowedTouchTypes.remove(.indirect)
+        }
+    }
+
     fileprivate var onClipboardShortcut: ((NativeClipboardShortcut) -> Bool)?
     var onKeyboardFocusGained: (() -> Void)?
     var onKeyboardFocusLost: (() -> Void)?
@@ -310,11 +330,17 @@ final class NativeVirtualMachineView: VZVirtualMachineView {
     }
 }
 
+// Capture status is displayed over the guest. Keep clicks and gestures
+// targeting the VM even while the overlay fades away.
+private final class NativeDisplayOverlay: NSVisualEffectView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 private extension NSToolbarItem.Identifier {
     static let lumeCopy = NSToolbarItem.Identifier("ai.cua.lume.native.copy")
     static let lumePaste = NSToolbarItem.Identifier("ai.cua.lume.native.paste")
     static let lumeShareFolder = NSToolbarItem.Identifier("ai.cua.lume.native.share-folder")
-    static let lumeCaptureKeys = NSToolbarItem.Identifier("ai.cua.lume.native.capture-keys")
+    static let lumeCaptureInput = NSToolbarItem.Identifier("ai.cua.lume.native.capture-input")
 }
 
 /// An in-process AppKit window attached to the VZVirtualMachine owned by Lume.
@@ -343,12 +369,38 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var clipboardActionTask: Task<Void, Never>?
     private var clipboardActionInProgress = false
     private var clipboardToolbarItems: [NSToolbarItem] = []
-    private var captureSystemKeysItem: NSMenuItem?
-    private var captureSystemKeysToolbarItem: NSToolbarItem?
+    private var captureInputItem: NSMenuItem?
+    private var captureInputToolbarItem: NSMenuToolbarItem?
+    private var gestureMenuItem: NSMenuItem?
+    private var exclusiveMenuItem: NSMenuItem?
+    private let exclusiveTrackpad = ExclusiveTrackpad()
+    private static let exclusivePreference = "ExclusiveTrackpadMode"
+    private var exclusiveEnabled: Bool
+    private var isMacOSGuest = false
+    private static let gesturePreference = "CaptureAdvancedTrackpadGestures"
+    private let preferences: UserDefaults
+    private var advancedGestures: Bool
     private var showWindowItem: NSMenuItem?
     private var ownsApplicationRunLoop = false
     private let keyboardCapture = NativeKeyboardCapture()
     private var keyboardCaptureFocus = NativeKeyboardCaptureFocus()
+
+    init(preferences: UserDefaults = .standard) {
+        self.preferences = preferences
+        advancedGestures = preferences.object(forKey: Self.gesturePreference) as? Bool ?? true
+        exclusiveEnabled = preferences.bool(forKey: Self.exclusivePreference)
+        super.init()
+        exclusiveTrackpad.onChange = { [weak self] state in
+            self?.updateCaptureSubtitle()
+            switch state {
+            case .unavailable:
+                self?.showOverlay("Exclusive mode unavailable — using normal capture")
+            case .restoreFailed:
+                self?.showOverlay("Couldn’t restore gestures. Reopen Lume.", automaticallyHides: false)
+            default: break
+            }
+        }
+    }
 
     func sendGuestClipboardShortcut(_ character: Character) throws -> Bool {
         guard let machineView else {
@@ -366,6 +418,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         self.virtualMachine = virtualMachine
         resolution = context.resolution
         vmName = context.vmName
+        isMacOSGuest = context.isMacOSGuest
         resizeGuestDisplay = context.resizeGuestDisplay
         copyFromGuestAction = context.copyFromGuest
         pasteIntoGuestAction = context.pasteIntoGuest
@@ -405,7 +458,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func hide() {
-        releaseKeyboardCaptureForFocusLoss()
+        releaseInputCaptureForFocusLoss()
         cancelDisplayResize()
         resizeGuestDisplay = nil
         isTransitioningFullScreen = false
@@ -440,8 +493,10 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             clipboardActionInProgress = false
         }
         clipboardToolbarItems.removeAll()
-        captureSystemKeysItem = nil
-        captureSystemKeysToolbarItem = nil
+        captureInputItem = nil
+        captureInputToolbarItem = nil
+        gestureMenuItem = nil
+        exclusiveMenuItem = nil
         showWindowItem = nil
 
         let application = NSApplication.shared
@@ -479,12 +534,12 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
         let view = NativeVirtualMachineView(frame: container.bounds)
         NativeVMDisplayLayout.embed(view, in: container)
-        view.capturesSystemKeys = false
+        view.onSwipe = { [weak self] in self?.keyboardCapture.performSwipe($0) }
         view.onKeyboardFocusGained = { [weak self] in
             // AppKit may still be updating the window's first responder.
-            DispatchQueue.main.async { [weak self] in self?.updateAutomaticKeyboardCapture() }
+            DispatchQueue.main.async { [weak self] in self?.updateAutomaticInputCapture() }
         }
-        view.onKeyboardFocusLost = { [weak self] in self?.releaseKeyboardCaptureForFocusLoss() }
+        view.onKeyboardFocusLost = { [weak self] in self?.releaseInputCaptureForFocusLoss() }
         keyboardCapture.hasFocus = { [weak self, weak view] in
             guard let self, let view, let window = self.window else { return false }
             return NSApplication.shared.isActive && window.isKeyWindow
@@ -495,7 +550,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         keyboardCapture.deliver = { [weak view] event in view?.deliverCapturedKey(event) }
         keyboardCapture.didStop = { [weak self] message in
             if self?.keyboardCapture.hasFocus() == false { self?.keyboardCaptureFocus.reset() }
-            self?.updateKeyboardCaptureUI()
+            self?.updateInputCaptureUI()
             self?.showOverlay(message)
         }
         view.onClipboardShortcut = { [weak self] shortcut in
@@ -530,7 +585,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             requestFileDrop(urls)
             return true
         }
-        let overlayView = NSVisualEffectView()
+        let overlayView = NativeDisplayOverlay()
         overlayView.translatesAutoresizingMaskIntoConstraints = false
         overlayView.material = .hudWindow
         overlayView.blendingMode = .withinWindow
@@ -727,15 +782,21 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
         windowMenu.addItem(.separator())
         let captureItem = NSMenuItem(
-            title: "Capture System Keys",
-            action: #selector(toggleSystemKeyCapture(_:)),
+            title: "Capture Input",
+            action: #selector(toggleInputCapture(_:)),
             keyEquivalent: "k"
         )
         captureItem.keyEquivalentModifierMask = [.command, .shift]
         captureItem.target = self
         captureItem.state = .off
         windowMenu.addItem(captureItem)
-        captureSystemKeysItem = captureItem
+        captureInputItem = captureItem
+        let gestures = makeGestureMenuItem()
+        windowMenu.addItem(gestures)
+        gestureMenuItem = gestures
+        let exclusive = makeExclusiveMenuItem()
+        windowMenu.addItem(exclusive)
+        exclusiveMenuItem = exclusive
 
         application.mainMenu = mainMenu
         application.windowsMenu = windowMenu
@@ -946,52 +1007,93 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         }
     }
 
-    @objc private func toggleSystemKeyCapture(_ sender: Any?) {
+    private func makeGestureMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(
+            title: "Capture Advanced Trackpad Gestures",
+            action: #selector(toggleAdvancedGestures(_:)), keyEquivalent: "")
+        item.target = self
+        item.state = advancedGestures ? .on : .off
+        item.toolTip = "Include zoom, rotation and swipes during capture. Clicks, dragging and scrolling stay enabled."
+        return item
+    }
+
+    private func makeExclusiveMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(
+            title: "Exclusive Trackpad Mode",
+            action: #selector(toggleExclusiveTrackpad(_:)), keyEquivalent: "")
+        item.target = self
+        item.state = exclusiveEnabled ? .on : .off
+        item.toolTip = "Temporarily disable host swipes, multi-finger pinch and three-finger drag while capturing."
+        item.isHidden = !isMacOSGuest
+        return item
+    }
+
+    @objc private func toggleExclusiveTrackpad(_ sender: Any?) {
+        exclusiveEnabled.toggle()
+        preferences.set(exclusiveEnabled, forKey: Self.exclusivePreference)
+        if exclusiveEnabled && !advancedGestures {
+            advancedGestures = true
+            preferences.set(true, forKey: Self.gesturePreference)
+        }
+        updateInputCaptureUI()
+    }
+
+    @objc private func toggleAdvancedGestures(_ sender: Any?) {
+        advancedGestures.toggle()
+        if !advancedGestures && exclusiveEnabled {
+            exclusiveEnabled = false
+            preferences.set(false, forKey: Self.exclusivePreference)
+        }
+        preferences.set(advancedGestures, forKey: Self.gesturePreference)
+        updateInputCaptureUI()
+    }
+
+    @objc private func toggleInputCapture(_ sender: Any?) {
         if keyboardCapture.isActive {
-            releaseKeyboardCapture()
-            showOverlay("Keyboard capture disabled")
+            releaseInputCapture()
+            showOverlay("Input capture disabled")
             return
         }
         guard let machineView, machineView.virtualMachine != nil,
             window?.makeFirstResponder(machineView) == true else { return }
         do {
             try keyboardCapture.start()
-            updateKeyboardCaptureUI()
-            showOverlay("Keyboard capture enabled — ⇧⌘K to release")
+            updateInputCaptureUI()
+            showOverlay("Input capture enabled — ⇧⌘K to release")
         } catch {
-            updateKeyboardCaptureUI()
+            updateInputCaptureUI()
             let alert = NSAlert()
-            alert.messageText = "Keyboard capture unavailable"
+            alert.messageText = "Input capture unavailable"
             alert.informativeText = error.localizedDescription
             if let window { alert.beginSheetModal(for: window) }
         }
     }
 
-    private func releaseKeyboardCapture() {
+    private func releaseInputCapture() {
         keyboardCapture.stop()
-        updateKeyboardCaptureUI()
+        updateInputCaptureUI()
     }
 
-    private func releaseKeyboardCaptureForFocusLoss() {
+    private func releaseInputCaptureForFocusLoss() {
         keyboardCaptureFocus.reset()
-        releaseKeyboardCapture()
+        releaseInputCapture()
     }
 
-    private func updateAutomaticKeyboardCapture() {
+    private func updateAutomaticInputCapture() {
         guard keyboardCaptureFocus.update(
             isFullScreen: window?.isDisplayFullScreen == true,
             hasFocus: keyboardCapture.hasFocus()), !keyboardCapture.isActive
         else { return }
         do {
             try keyboardCapture.start(promptForAccessibility: false)
-            updateKeyboardCaptureUI()
-            showOverlay("Keyboard capture enabled — ⇧⌘K to release")
+            updateInputCaptureUI()
+            showOverlay("Input capture enabled — ⇧⌘K to release")
         } catch {
-            updateKeyboardCaptureUI()
+            updateInputCaptureUI()
             if case NativeKeyboardCapture.CaptureError.accessibilityRequired = error {
-                showOverlay("Capture Keys needs Accessibility access")
+                showOverlay("Capture Input needs Accessibility access")
             } else {
-                showOverlay("Keyboard capture unavailable — use Capture Keys")
+                showOverlay("Input capture unavailable — use Capture Input")
             }
         }
     }
@@ -1000,27 +1102,44 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         isTransitioningFullScreen = false
         scheduleDisplayResize()
         if window?.isDisplayFullScreen == true {
-            updateAutomaticKeyboardCapture()
+            updateAutomaticInputCapture()
         } else {
-            releaseKeyboardCaptureForFocusLoss()
+            releaseInputCaptureForFocusLoss()
         }
     }
 
-    private func updateKeyboardCaptureUI() {
+    private func updateInputCaptureUI() {
         let captured = keyboardCapture.isActive
-        machineView?.capturesSystemKeys = captured
-        captureSystemKeysItem?.state = captured ? .on : .off
-        captureSystemKeysToolbarItem?.label = captured ? "Release Keys" : "Capture Keys"
-        captureSystemKeysToolbarItem?.toolTip = captured
-            ? "Return keyboard shortcuts to the host (⇧⌘K)"
-            : "Capture keyboard shortcuts for the VM (⇧⌘K; requires Accessibility access)"
-        window?.subtitle = captured
-            ? "Keyboard captured — ⇧⌘K to release"
-            : "System keys remain with host"
+        machineView?.configureInputCapture(
+            active: captured, advancedGestures: advancedGestures, isMacOSGuest: isMacOSGuest)
+        let label = captured ? "Release Input" : "Capture Input"
+        captureInputItem?.title = label
+        captureInputToolbarItem?.label = label
+        captureInputToolbarItem?.toolTip = captured
+            ? "Release input (⇧⌘K)"
+            : "Capture keyboard and trackpad input (⇧⌘K, requires Accessibility access)"
+        gestureMenuItem?.state = advancedGestures ? .on : .off
+        captureInputToolbarItem?.menu.items.first?.state = advancedGestures ? .on : .off
+        exclusiveMenuItem?.state = exclusiveEnabled ? .on : .off
+        captureInputToolbarItem?.menu.items.last?.state = exclusiveEnabled ? .on : .off
+        exclusiveTrackpad.setEnabled(captured && advancedGestures && exclusiveEnabled && isMacOSGuest)
+        updateCaptureSubtitle()
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { updateAutomaticKeyboardCapture() }
-    func applicationDidBecomeActive(_ notification: Notification) { updateAutomaticKeyboardCapture() }
+    private func updateCaptureSubtitle() {
+        let mode: String
+        switch exclusiveTrackpad.state {
+        case .starting: mode = "Starting exclusive capture"
+        case .active: mode = "Exclusive trackpad"
+        case .restoreFailed: mode = "Check host gestures"
+        case .unavailable, .off: mode = advancedGestures ? "Input captured" : "Basic input captured"
+        }
+        window?.subtitle = keyboardCapture.isActive
+            ? "\(mode) — ⇧⌘K to release" : "System keys remain with host"
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { updateAutomaticInputCapture() }
+    func applicationDidBecomeActive(_ notification: Notification) { updateAutomaticInputCapture() }
     func windowDidResize(_ notification: Notification) {
         if window?.inLiveResize == false { scheduleDisplayResize() }
     }
@@ -1033,9 +1152,9 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     func windowDidExitFullScreen(_ notification: Notification) { fullScreenStateDidChange() }
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { fullScreenStateDidChange() }
     func windowDidFailToExitFullScreen(_ window: NSWindow) { fullScreenStateDidChange() }
-    func windowDidResignKey(_ notification: Notification) { releaseKeyboardCaptureForFocusLoss() }
-    func windowWillBeginSheet(_ notification: Notification) { releaseKeyboardCaptureForFocusLoss() }
-    func applicationDidResignActive(_ notification: Notification) { releaseKeyboardCaptureForFocusLoss() }
+    func windowDidResignKey(_ notification: Notification) { releaseInputCaptureForFocusLoss() }
+    func windowWillBeginSheet(_ notification: Notification) { releaseInputCaptureForFocusLoss() }
+    func applicationDidResignActive(_ notification: Notification) { releaseInputCaptureForFocusLoss() }
 
     private func beginFullScreenTransition() {
         isTransitioningFullScreen = true
@@ -1043,15 +1162,15 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func windowDidEndSheet(_ notification: Notification) {
-        DispatchQueue.main.async { [weak self] in self?.updateAutomaticKeyboardCapture() }
+        DispatchQueue.main.async { [weak self] in self?.updateAutomaticInputCapture() }
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.lumeCopy, .lumePaste, .lumeShareFolder, .flexibleSpace, .lumeCaptureKeys]
+        [.lumeCopy, .lumePaste, .lumeShareFolder, .flexibleSpace, .lumeCaptureInput]
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.lumeCopy, .lumePaste, .lumeShareFolder, .flexibleSpace, .lumeCaptureKeys]
+        [.lumeCopy, .lumePaste, .lumeShareFolder, .flexibleSpace, .lumeCaptureInput]
     }
 
     func toolbar(
@@ -1059,6 +1178,21 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
         willBeInsertedIntoToolbar flag: Bool
     ) -> NSToolbarItem? {
+        if itemIdentifier == .lumeCaptureInput {
+            let item = NSMenuToolbarItem(itemIdentifier: itemIdentifier)
+            item.menu = NSMenu()
+            item.menu.addItem(makeGestureMenuItem())
+            item.menu.addItem(makeExclusiveMenuItem())
+            item.label = "Capture Input"
+            item.paletteLabel = "Capture Input"
+            item.toolTip = "Capture keyboard and trackpad input (⇧⌘K, requires Accessibility access)"
+            item.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "Capture Input")
+            item.target = self
+            item.action = #selector(toggleInputCapture(_:))
+            captureInputToolbarItem = item
+            return item
+        }
+
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
         switch itemIdentifier {
         case .lumeCopy:
@@ -1093,14 +1227,6 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             )
             item.target = self
             item.action = #selector(shareFolder(_:))
-        case .lumeCaptureKeys:
-            item.label = "Capture Keys"
-            item.paletteLabel = "Capture System Keys"
-            item.toolTip = "Capture keyboard shortcuts for the VM (⇧⌘K; requires Accessibility access)"
-            item.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "Capture Keys")
-            item.target = self
-            item.action = #selector(toggleSystemKeyCapture(_:))
-            captureSystemKeysToolbarItem = item
         default:
             return nil
         }
@@ -1108,7 +1234,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        releaseKeyboardCaptureForFocusLoss()
+        releaseInputCaptureForFocusLoss()
         cancelDisplayResize()
         machineView?.virtualMachine = nil
         sender.orderOut(nil)
@@ -1137,7 +1263,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        releaseKeyboardCaptureForFocusLoss()
+        releaseInputCaptureForFocusLoss()
         cancelDisplayResize()
         // The guest lifecycle remains authoritative. A Dock Quit request hides the viewer.
         machineView?.virtualMachine = nil

@@ -582,7 +582,11 @@ final class DarwinVirtualizationService: BaseVirtualizationService {
 
         // Common configurations
         vzConfig.keyboards = [VZUSBKeyboardConfiguration()]
-        vzConfig.pointingDevices = [VZUSBScreenCoordinatePointingDeviceConfiguration()]
+        // macOS 13 and later use the trackpad for gestures. Older guests use USB.
+        vzConfig.pointingDevices = [
+            VZMacTrackpadConfiguration(),
+            VZUSBScreenCoordinatePointingDeviceConfiguration(),
+        ]
         vzConfig.storageDevices = try createStorageDevices(for: config)
         vzConfig.networkDevices = [
             try createNetworkDeviceConfiguration(
