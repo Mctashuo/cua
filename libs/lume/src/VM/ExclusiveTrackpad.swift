@@ -101,7 +101,7 @@ private final class HostTrackpadParameters: TrackpadParameters {
 }
 
 struct TrackpadLease {
-    enum Failure: Error { case busy, unavailable, restore }
+    enum Failure: Error { case busy, unavailable, restore, released }
     private static let keys = HostTrackpadParameters.names.keys.sorted()
 
     let parameters: TrackpadParameters
@@ -109,14 +109,23 @@ struct TrackpadLease {
     private var journal: URL { directory.appendingPathComponent("original.plist") }
 
     // A second viewer must not take a snapshot of the first viewer's overrides.
-    func withLock(_ body: () throws -> Void) throws {
+    // One that lost focus holds the lock a little longer to restore its
+    // settings, so the next viewer may wait up to `patience` seconds.
+    func withLock(
+        patience: TimeInterval = 0, isReleased: () -> Bool = { false }, _ body: () throws -> Void
+    ) throws {
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let fd = open(directory.appendingPathComponent("lock").path,
                       O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw Failure.unavailable }
         defer { close(fd) }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw Failure.busy }
+        let deadline = ProcessInfo.processInfo.systemUptime + patience
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            guard !isReleased() else { throw Failure.released }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { throw Failure.busy }
+            usleep(50_000)
+        }
         try body()
     }
 
@@ -147,8 +156,13 @@ struct TrackpadLease {
         try FileManager.default.removeItem(at: journal)
     }
 
-    func capture(untilReleased: () throws -> Void) throws {
-        try withLock {
+    /// `isReleased` tells whether the viewer already gave up the capture. No
+    /// host setting changes after that.
+    func capture(
+        patience: TimeInterval = 0, isReleased: () -> Bool = { false },
+        untilReleased: () throws -> Void
+    ) throws {
+        try withLock(patience: patience, isReleased: isReleased) {
             try restore()
             var saved: [String: NSNumber] = [:]
             var supported = false
@@ -164,11 +178,13 @@ struct TrackpadLease {
             if saved["TrackpadThreeFingerDrag"] != nil {
                 snapshot["dragParameter"] = (parameters as? HostTrackpadParameters)?.dragParameter()
             }
+            guard !isReleased() else { throw Failure.released }
             let data = try PropertyListSerialization.data(
                 fromPropertyList: snapshot, format: .binary, options: 0)
             try data.write(to: journal, options: .atomic)
             do {
                 for (key, value) in saved {
+                    guard !isReleased() else { throw Failure.released }
                     let off = CFGetTypeID(value) == CFBooleanGetTypeID()
                         ? NSNumber(value: false) : NSNumber(value: 0)
                     try parameters.write(key, off)
@@ -201,6 +217,12 @@ enum TrackpadGuardian {
         catch TrackpadLease.Failure.busy { return } // A live guardian owns it.
     }
 
+    /// Whether the viewer closed its end of the pipe.
+    private static func inputIsClosed() -> Bool {
+        var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+        return poll(&input, 1, 0) > 0 && input.revents & Int16(POLLHUP) != 0
+    }
+
     static func run() -> Int32 {
         signal(SIGPIPE, SIG_IGN)
         signal(SIGHUP, SIG_IGN)
@@ -211,10 +233,12 @@ enum TrackpadGuardian {
             guard fstat(STDIN_FILENO, &info) == 0, info.st_mode & S_IFMT == S_IFIFO,
                 readLine() == "capture" else { return EXIT_FAILURE }
             let lease = TrackpadLease(parameters: try HostTrackpadParameters(), directory: directory)
-            try lease.capture {
+            try lease.capture(patience: 3, isReleased: inputIsClosed) {
                 try FileHandle.standardOutput.write(contentsOf: Data([1]))
                 _ = readLine()
             }
+            return EXIT_SUCCESS
+        } catch TrackpadLease.Failure.released {
             return EXIT_SUCCESS
         } catch {
             return EXIT_FAILURE

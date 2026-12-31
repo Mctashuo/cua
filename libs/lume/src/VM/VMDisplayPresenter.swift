@@ -375,11 +375,18 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
     private var exclusiveMenuItem: NSMenuItem?
     private let exclusiveTrackpad = ExclusiveTrackpad()
     private static let exclusivePreference = "ExclusiveTrackpadMode"
-    private var exclusiveEnabled: Bool
+    // Every open viewer shares these two settings, so none keeps a copy.
+    private var exclusiveEnabled: Bool {
+        get { preferences.bool(forKey: Self.exclusivePreference) }
+        set { preferences.set(newValue, forKey: Self.exclusivePreference) }
+    }
     private var isMacOSGuest = false
     private static let gesturePreference = "CaptureAdvancedTrackpadGestures"
     private let preferences: UserDefaults
-    private var advancedGestures: Bool
+    private var advancedGestures: Bool {
+        get { preferences.object(forKey: Self.gesturePreference) as? Bool ?? true }
+        set { preferences.set(newValue, forKey: Self.gesturePreference) }
+    }
     private var showWindowItem: NSMenuItem?
     private var ownsApplicationRunLoop = false
     private let keyboardCapture = NativeKeyboardCapture()
@@ -387,8 +394,6 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     init(preferences: UserDefaults = .standard) {
         self.preferences = preferences
-        advancedGestures = preferences.object(forKey: Self.gesturePreference) as? Bool ?? true
-        exclusiveEnabled = preferences.bool(forKey: Self.exclusivePreference)
         super.init()
         exclusiveTrackpad.onChange = { [weak self] state in
             self?.updateCaptureSubtitle()
@@ -1030,10 +1035,8 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
 
     @objc private func toggleExclusiveTrackpad(_ sender: Any?) {
         exclusiveEnabled.toggle()
-        preferences.set(exclusiveEnabled, forKey: Self.exclusivePreference)
         if exclusiveEnabled && !advancedGestures {
             advancedGestures = true
-            preferences.set(true, forKey: Self.gesturePreference)
         }
         updateInputCaptureUI()
     }
@@ -1042,9 +1045,7 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
         advancedGestures.toggle()
         if !advancedGestures && exclusiveEnabled {
             exclusiveEnabled = false
-            preferences.set(false, forKey: Self.exclusivePreference)
         }
-        preferences.set(advancedGestures, forKey: Self.gesturePreference)
         updateInputCaptureUI()
     }
 
@@ -1138,7 +1139,11 @@ final class NativeVMDisplayPresenter: NSObject, VMDisplayPresenter, NSWindowDele
             ? "\(mode) — ⇧⌘K to release" : "System keys remain with host"
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { updateAutomaticInputCapture() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        // Another viewer may have changed the shared settings.
+        updateInputCaptureUI()
+        updateAutomaticInputCapture()
+    }
     func applicationDidBecomeActive(_ notification: Notification) { updateAutomaticInputCapture() }
     func windowDidResize(_ notification: Notification) {
         if window?.inLiveResize == false { scheduleDisplayResize() }

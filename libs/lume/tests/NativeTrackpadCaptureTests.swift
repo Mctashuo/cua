@@ -119,4 +119,8 @@ func nativeInputToolbarPreference() throws {
     #expect(nextMenu.items.last?.state == .on)
     #expect(NSApplication.shared.sendAction(toggle, to: item.target, from: item))
     #expect(exclusive.state == .off)
+    // A viewer that was already open follows once it gets the focus.
+    next.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+    #expect(nextMenu.items.first?.state == .off)
+    #expect(nextMenu.items.last?.state == .off)
 }

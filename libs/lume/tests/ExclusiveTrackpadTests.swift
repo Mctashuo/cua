@@ -53,7 +53,7 @@ func exclusiveTrackpadLease() throws {
     }
 }
 
-@Test("A partial activation rolls back, even when the viewer disappears during setup")
+@Test("A partial activation rolls back")
 func exclusiveTrackpadPartialFailure() throws {
     try withTestLease { fake, lease in
         let original = fake.values
@@ -84,5 +84,53 @@ func exclusiveTrackpadInterruptedRestore() throws {
         #expect(fake.values == original)
         try lease.capture { fake.values["TrackpadFourFingerHorizSwipeGesture"] = 1 }
         #expect(fake.values["TrackpadFourFingerHorizSwipeGesture"] == 1)
+    }
+}
+
+@Test("A viewer that lets go during setup leaves the host settings as they were")
+func exclusiveTrackpadReleasedDuringSetup() throws {
+    try withTestLease { fake, lease in
+        let original = fake.values
+        // Released before the first write, then between two writes.
+        for allowedWrites in [0, 1] {
+            fake.writes = 0
+            do {
+                try lease.capture(isReleased: { fake.writes >= allowedWrites }) {
+                    Issue.record("Expected no capture")
+                }
+                Issue.record("Expected released")
+            } catch TrackpadLease.Failure.released {}
+            #expect(fake.writes == allowedWrites * 2)
+            #expect(fake.values == original)
+        }
+    }
+}
+
+@Test("The next viewer waits while the last one restores the host settings")
+func exclusiveTrackpadWaitsForRestore() throws {
+    try withTestLease { fake, lease in
+        var polls = 0
+        var held: Int32 = -1
+        try lease.withLock {}
+        held = open(lease.directory.appendingPathComponent("lock").path, O_RDWR | O_CLOEXEC)
+        #expect(flock(held, LOCK_EX | LOCK_NB) == 0)
+        var captured = false
+        try lease.capture(
+            patience: 10,
+            isReleased: {
+                polls += 1
+                if polls == 2 { close(held) }
+                return false
+            }
+        ) { captured = true }
+        #expect(captured)
+
+        // One that lets go while waiting stops waiting.
+        try lease.withLock {
+            do {
+                try lease.capture(patience: 10, isReleased: { true }) {}
+                Issue.record("Expected released")
+            } catch TrackpadLease.Failure.released {}
+        }
     }
 }
