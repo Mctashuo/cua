@@ -73,6 +73,7 @@ public actor ClipboardWatcher {
     typealias GuestCommand = @Sendable (_ command: String, _ timeout: TimeInterval) async throws
         -> SSHResult
     private let guestCommand: GuestCommand?
+    private let pasteboardName: NSPasteboard.Name
 
     // Cached SSH client to avoid reconnecting every poll cycle.
     private var cachedSSHClient: SystemSSHClient?
@@ -96,11 +97,15 @@ public actor ClipboardWatcher {
         self.init(vmName: vmName, storage: storage, macAddress: macAddress, guestCommand: nil)
     }
 
-    init(vmName: String, storage: String?, macAddress: String?, guestCommand: GuestCommand?) {
+    init(
+        vmName: String, storage: String?, macAddress: String?, guestCommand: GuestCommand?,
+        pasteboardName: NSPasteboard.Name = .general
+    ) {
         self.vmName = vmName
         self.storage = storage
         self.macAddress = macAddress
         self.guestCommand = guestCommand
+        self.pasteboardName = pasteboardName
     }
 
     public func start() {
@@ -226,6 +231,14 @@ public actor ClipboardWatcher {
         guard !manualTransferRequested else { return }
         if hostClipboard.changeCount != lastHostChangeCount {
             lastHostChangeCount = hostClipboard.changeCount
+            if pendingHostPayload != nil {
+                // The host no longer offers what was waiting. An attempt may
+                // still have reached the guest, so its content is unknown.
+                pendingHostPayload = nil
+                lastHostPayload = nil
+                lastVMPayload = nil
+                lastVMChangeCount = nil
+            }
             if let payload = hostClipboard.payload,
                payload != lastHostPayload,
                payload != lastVMPayload,
@@ -488,7 +501,7 @@ public actor ClipboardWatcher {
 
     private func readHostClipboard() async -> (changeCount: Int, payload: ClipboardPayload?) {
         await MainActor.run {
-            let pasteboard = NSPasteboard.general
+            let pasteboard = NSPasteboard(name: self.pasteboardName)
             let payload: ClipboardPayload?
 
             if let png = pasteboard.data(forType: .png), !png.isEmpty {
@@ -508,7 +521,7 @@ public actor ClipboardWatcher {
 
     private func writeHostClipboard(_ payload: ClipboardPayload) async -> Int {
         await MainActor.run {
-            let pasteboard = NSPasteboard.general
+            let pasteboard = NSPasteboard(name: self.pasteboardName)
             pasteboard.clearContents()
             switch payload {
             case .text(let content):

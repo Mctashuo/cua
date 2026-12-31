@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 
@@ -139,4 +140,55 @@ func oversizedGuestReadIsNotRetried() async {
     await watcher.initializeState()
     for _ in 0..<4 { await watcher.syncBidirectional() }
     #expect(await guest.readCount == 1)
+}
+
+/// A guest that takes clipboard writes only once it is reachable.
+private actor FakeGuestWrites {
+    private var reachable = false
+    private(set) var attempts = 0
+    private(set) var texts: [String] = []
+
+    func connect() { reachable = true }
+
+    func run(_ command: String) throws -> SSHResult {
+        if command.contains("changeCount") { return SSHResult(exitCode: 0, output: "1") }
+        attempts += 1
+        guard reachable else { throw SSHError.timeout }
+        for text in ["first", "second"]
+        where command.contains(Data(text.utf8).base64EncodedString()) { texts.append(text) }
+        return SSHResult(exitCode: 0, output: "lume-clipboard-written")
+    }
+}
+
+@Test("Host content that never reached the guest is dropped once the host clipboard changes")
+func replacedHostContentIsNotSent() async {
+    // A pasteboard of its own: the user's clipboard stays as it is.
+    let name = NSPasteboard.Name("lume-test-\(UUID().uuidString)")
+    @MainActor func set(_ text: String?) {
+        let pasteboard = NSPasteboard(name: name)
+        pasteboard.clearContents()
+        if let text { pasteboard.setString(text, forType: .string) }
+    }
+    let guest = FakeGuestWrites()
+    let watcher = ClipboardWatcher(
+        vmName: "vm", storage: nil, macAddress: nil,
+        guestCommand: { command, _ in try await guest.run(command) }, pasteboardName: name)
+    await set(nil)
+    await watcher.initializeState()
+    await set("first")
+    await watcher.syncBidirectional()
+    #expect(await guest.attempts == 1)
+
+    await set(nil)
+    await guest.connect()
+    await watcher.syncBidirectional()
+    #expect(await guest.attempts == 1)
+
+    // The same text copied again is new content.
+    await set("first")
+    await watcher.syncBidirectional()
+    await set("second")
+    await watcher.syncBidirectional()
+    #expect(await guest.texts == ["first", "second"])
+    await MainActor.run { NSPasteboard(name: name).releaseGlobally() }
 }

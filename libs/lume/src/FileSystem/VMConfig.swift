@@ -12,6 +12,13 @@ struct SharedDirectory: Codable, Sendable {
         return "\(hostPath):\(tag):\(readOnly ? "ro" : "rw")"
     }
 
+    /// The directory `hostPath` leads to now, or nil when there is none.
+    var currentIdentity: DirectoryIdentity? {
+        var info = stat()
+        guard stat(hostPath, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+        return DirectoryIdentity(device: info.st_dev, inode: info.st_ino)
+    }
+
     /// Whether both name one host directory, also through another letter case
     /// or a symbolic link.
     func isSameDirectory(as other: SharedDirectory) -> Bool {

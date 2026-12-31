@@ -25,9 +25,17 @@ enum VMStorage {
             && name.utf8.count <= maximumNameLength
             && !name.contains("/")
             && !name.hasPrefix(stagingPrefix)
-            && name.lowercased() != SharedFolderStore.directoryName
             && !name.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7f }
         guard isValid else { throw HomeError.invalidVMName(name) }
+    }
+
+    /// Keeps new VMs off a name Lume uses itself. A VM that has it already
+    /// stays usable.
+    private static func validateNewLeaf(_ path: String) throws {
+        let name = (path as NSString).lastPathComponent
+        guard name.lowercased() != SharedFolderStore.directoryName else {
+            throw HomeError.invalidVMName(name)
+        }
     }
 
     /// The directory of VM `name` in `root`. Throws when the name could leave
@@ -50,6 +58,7 @@ enum VMStorage {
     /// only one caller can own a name.
     static func create(_ directory: VMDirectory) throws -> DirectoryIdentity {
         let path = leafPath(of: directory)
+        try validateNewLeaf(path)
         try createParent(of: path)
         guard mkdir(path, 0o755) == 0 else {
             if errno == EEXIST { throw HomeError.directoryAlreadyExists(path: path) }
@@ -82,6 +91,7 @@ enum VMStorage {
         _ staged: URL, at directory: VMDirectory, replacing expected: DirectoryIdentity? = nil
     ) throws -> DirectoryIdentity {
         let destination = leafPath(of: directory)
+        if expected == nil { try validateNewLeaf(destination) }
         var source = withoutTrailingSlash(staged.path(percentEncoded: false))
         try createParent(of: destination)
 

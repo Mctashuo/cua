@@ -412,8 +412,12 @@ public final class SystemSSHClient: Sendable {
             "-o", "ConnectTimeout=5",
             "-o", "ServerAliveInterval=5",
             "-o", "ServerAliveCountMax=2",
-            // The user's SSH config supplies keys and host trust. It must not
-            // send the clipboard to another machine or open anything else.
+            // Host trust is looked up where the documented ssh-copy-id setup
+            // puts it, whatever the user's SSH config says.
+            "-o", "HostKeyAlias=\(port == 22 ? host : "[\(host)]:\(port)")",
+            "-o", "UserKnownHostsFile=~/.ssh/known_hosts ~/.ssh/known_hosts2",
+            // The user's SSH config supplies keys. It must not send the
+            // clipboard to another machine or open anything else.
             "-o", "HostName=\(host)",
             "-o", "ProxyCommand=none",
             "-o", "ProxyJump=none",

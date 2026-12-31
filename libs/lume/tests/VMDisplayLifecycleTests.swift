@@ -148,6 +148,14 @@ func nativeSharedFoldersAreRemembered() async throws {
   try await share(overridden, true)
   try await share(unavailable, true)
 
+  // A folder replaced while the VM runs is not shared again under its path.
+  let moved = root.appendingPathComponent("moved")
+  try FileManager.default.moveItem(at: unavailable, to: moved)
+  try FileManager.default.createDirectory(at: unavailable, withIntermediateDirectories: false)
+  try await share(overridden, true)
+  #expect(!firstService.sharedDirectories.contains { $0.hostPath == unavailable.path })
+  #expect(firstService.sharedDirectories.contains { $0.hostPath == writable.path })
+
   await firstService.configure(shouldFail: true, error: PresenterTestError.showFailed)
   await #expect(throws: PresenterTestError.self) { try await share(readOnly, false) }
   firstService.simulateGuestStop()

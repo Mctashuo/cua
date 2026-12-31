@@ -165,6 +165,21 @@ struct VMStorageTests {
         #expect(try fixture.disk("vm") == "other")
     }
 
+    @Test("Lume's own directory name is refused for a new VM, and an old VM keeps it")
+    func reservedName() throws {
+        let fixture = try StorageFixture()
+        let vm = try fixture.directory(".Shared-Folders")
+        #expect(throws: HomeError.self) { try VMStorage.create(vm) }
+        let staged = try fixture.staged("finished", disk: "finished")
+        #expect(throws: HomeError.self) { try VMStorage.install(staged, at: vm) }
+        #expect(!vm.exists())
+
+        try fixture.makeVM(SharedFolderStore.directoryName, disk: "old")
+        let old = try fixture.directory(SharedFolderStore.directoryName)
+        try VMStorage.install(old.dir.url, at: try fixture.directory("renamed"))
+        #expect(!old.exists())
+    }
+
     @Test("a created directory can be replaced by the finished VM and then undone")
     @MainActor
     func replaceCreated() throws {

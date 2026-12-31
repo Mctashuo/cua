@@ -36,6 +36,8 @@ func clipboardSSHKeyIgnoresRedirects() throws {
           RemoteCommand date
           SessionType none
           GSSAPIAuthentication yes
+          HostKeyAlias elsewhere
+          UserKnownHostsFile /tmp/lume-test-known-hosts
         """.write(to: config, atomically: true, encoding: .utf8)
 
     // -G prints the resolved options and connects to nothing.
@@ -52,6 +54,11 @@ func clipboardSSHKeyIgnoresRedirects() throws {
         #expect(options.contains(option), "\(option)")
     }
     #expect(options.contains("identityfile /tmp/lume-test-key"))
+    // Trust comes from where the setup command in the message records it.
+    #expect(options.contains("hostkeyalias 192.168.64.2"))
+    let trust = options.first { $0.hasPrefix("userknownhostsfile ") }
+    #expect(trust?.hasSuffix("/.ssh/known_hosts2") == true)
+    #expect(trust?.contains("lume-test-known-hosts") == false)
     for option in ["remoteforward ", "proxyjump ", "proxycommand ", "controlpath ", "remotecommand "] {
         #expect(!options.contains { $0.hasPrefix(option) && !$0.hasSuffix(" none") })
     }

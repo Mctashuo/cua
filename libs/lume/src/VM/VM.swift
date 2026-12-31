@@ -55,6 +55,9 @@ class VM {
     private var displayContext: VMDisplayContext?
     private var nativeAttachRegistered = false
     private var activeSharedDirectories: [SharedDirectory] = []
+    /// The directories shared in this run, by host path. A path may come to
+    /// name another one while the VM runs.
+    private var sharedDirectoryIdentities: [String: DirectoryIdentity] = [:]
     private var scopedSharedDirectoryURLs: [URL] = []
     private var sharedFolderUpdateInProgress = false
     private var clipboardTransferInProgress = false
@@ -318,6 +321,10 @@ class VM {
         activeNoVNCSession = nil
         activeSharedDirectories = sharedDirectories
             + rememberedSharedFolders(overriddenBy: sharedDirectories)
+        sharedDirectoryIdentities = [:]
+        for folder in activeSharedDirectories {
+            sharedDirectoryIdentities[folder.hostPath] = folder.currentIdentity
+        }
 
         Logger.info(
             "Running VM with configuration",
@@ -769,8 +776,22 @@ class VM {
             tag: tag,
             readOnly: readOnly
         )
-        let existing = activeSharedDirectories.filter {
-            $0.tag != tag || !$0.isSameDirectory(as: sharedDirectory)
+        guard let identity = sharedDirectory.currentIdentity else {
+            throw VMError.internalError("Select an existing host directory")
+        }
+        // The update opens every path again, so leave out one that now leads
+        // to a directory nobody chose.
+        let existing = activeSharedDirectories.filter { folder in
+            guard folder.tag == tag else { return true }
+            guard !folder.isSameDirectory(as: sharedDirectory) else { return false }
+            guard let current = folder.currentIdentity,
+                  current == sharedDirectoryIdentities[folder.hostPath] else {
+                Logger.warning("Skipping a shared folder that was moved or replaced", metadata: [
+                    "name": vmDirContext.name, "path": folder.hostPath,
+                ])
+                return false
+            }
+            return true
         }
         let updated = existing + [sharedDirectory]
 
@@ -788,6 +809,7 @@ class VM {
             scopedSharedDirectoryURLs.append(url)
         }
         activeSharedDirectories = updated
+        sharedDirectoryIdentities[standardizedPath] = identity
         if activeVNCPolicy.isEnabled {
             if let sessionURL = vncService.url {
                 saveSessionData(url: sessionURL, sharedDirectories: updated)
@@ -796,6 +818,9 @@ class VM {
             saveNoVNCSessionData(sharedDirectories: updated)
         }
         do {
+            guard sharedDirectory.currentIdentity == identity else {
+                throw CocoaError(.fileNoSuchFile)
+            }
             try vmDirContext.dir.rememberSharedFolder(sharedDirectory)
         } catch {
             Logger.warning("Could not remember shared folder", metadata: [
@@ -1023,6 +1048,7 @@ class VM {
         }
         scopedSharedDirectoryURLs.removeAll()
         activeSharedDirectories.removeAll()
+        sharedDirectoryIdentities.removeAll()
         vncService.stop()
         vsockForwarder?.stop()
         vsockForwarder = nil

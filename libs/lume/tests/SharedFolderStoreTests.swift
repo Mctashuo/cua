@@ -36,19 +36,25 @@ func sharedFolderStoreIdentity() throws {
 
     let record = try #require(
         FileManager.default.contentsOfDirectory(atPath: store.directory.path).first)
-    #expect(throws: (any Error).self) {
-        try VMStorage.validateName(SharedFolderStore.directoryName)
-    }
     let mode = try FileManager.default.attributesOfItem(
         atPath: store.directory.appendingPathComponent(record).path)[.posixPermissions] as? Int
     #expect(mode == 0o600)
 
-    // Another disk mounted at the folder's path does not get its access.
+    // Another directory at the folder's path does not get its access, and the
+    // chosen one has it again when it is back.
+    let moved = root.appendingPathComponent("moved")
+    try FileManager.default.moveItem(at: folder, to: moved)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    #expect(try vm(renamed).loadSharedFolders().isEmpty)
+    try FileManager.default.removeItem(at: folder)
+    try FileManager.default.moveItem(at: moved, to: folder)
+    #expect(try vm(renamed).loadSharedFolders().count == 1)
+
+    // Nor does one whose identity was never recorded.
     let file = store.directory.appendingPathComponent(record)
     var grants = try #require(
         JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [[String: Any]])
-    #expect(grants[0]["volume"] is String)
-    grants[0]["volume"] = UUID().uuidString
+    #expect(grants[0].removeValue(forKey: "identity") is String)
     try JSONSerialization.data(withJSONObject: grants).write(to: file)
     #expect(try vm(renamed).loadSharedFolders().isEmpty)
 }
