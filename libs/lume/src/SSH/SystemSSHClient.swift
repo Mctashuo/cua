@@ -423,6 +423,16 @@ public final class SystemSSHClient: Sendable {
             "-o", "ForwardAgent=no",
             "-o", "ForwardX11=no",
             "-o", "PermitLocalCommand=no",
+            // Nor may it replace the command, drop its input or offer other
+            // credentials.
+            "-o", "RemoteCommand=none",
+            "-o", "SessionType=default",
+            "-o", "StdinNull=no",
+            "-o", "ForkAfterAuthentication=no",
+            "-o", "PubkeyAuthentication=yes",
+            "-o", "PreferredAuthentications=publickey",
+            "-o", "GSSAPIAuthentication=no",
+            "-o", "GSSAPIDelegateCredentials=no",
             "--", "\(user)@\(host)", "/bin/sh", "-s",
         ]
         return process

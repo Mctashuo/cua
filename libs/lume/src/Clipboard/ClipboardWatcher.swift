@@ -9,6 +9,7 @@ enum ClipboardSyncError: LocalizedError {
     case guestCopyTimedOut
     case transferInProgress
     case keyAccessNeeded(destination: String)
+    case hostNotTrusted(host: String)
 
     var errorDescription: String? {
         switch self {
@@ -25,7 +26,9 @@ enum ClipboardSyncError: LocalizedError {
         case .transferInProgress:
             return "Another clipboard transfer is already in progress."
         case .keyAccessNeeded(let destination):
-            return "The VM does not accept your SSH key yet. Run 'ssh-copy-id \(destination)' in Terminal once, then try again."
+            return "The VM does not accept your SSH key yet. Run 'ssh-copy-id -F /dev/null \(destination)' in Terminal once, then try again."
+        case .hostNotTrusted(let host):
+            return "SSH does not trust the VM at \(host) yet, or another VM had this address before. If this is your VM, run 'ssh-keygen -R \(host)', then 'ssh-copy-id -F /dev/null lume@\(host)' in Terminal."
         }
     }
 }
@@ -323,8 +326,9 @@ public actor ClipboardWatcher {
             timeout = 30
         }
 
-        let result = try await executeSSHCommand(command: command, timeout: timeout)
-        guard result.exitCode == 0 else {
+        let result = try await executeSSHCommand(
+            command: Self.confirmedWriteCommand(command), timeout: timeout)
+        guard Self.confirmsWrite(result) else {
             throw ClipboardSyncError.transferFailed
         }
 
@@ -334,6 +338,25 @@ public actor ClipboardWatcher {
             "kind": payload.kind,
             "size": "\(payload.byteCount)",
         ])
+    }
+
+    private static let writeConfirmation = "lume-clipboard-written"
+
+    /// Has the guest say that the write ran. A shell that never received the
+    /// command also exits with 0.
+    static func confirmedWriteCommand(_ command: String) -> String {
+        """
+        (
+        \(command)
+        )
+        lume_result=$?
+        [ $lume_result -eq 0 ] && echo '\(writeConfirmation)'
+        exit $lume_result
+        """
+    }
+
+    static func confirmsWrite(_ result: SSHResult) -> Bool {
+        result.exitCode == 0 && result.output.contains(writeConfirmation)
     }
 
     /// pbcopy and pbpaste take text for UTF-8 only in a UTF-8 locale, and a
@@ -538,7 +561,7 @@ public actor ClipboardWatcher {
             } catch let error as SSHError {
                 guard case .connectionFailed = error, attempt == 0,
                       !manualTransferRequested else {
-                    throw Self.explained(error, destination: "lume@\(cachedIPAddress ?? "<VM address>")")
+                    throw Self.explained(error, host: cachedIPAddress ?? "<VM address>")
                 }
                 cachedSSHClient = nil
                 cachedIPAddress = nil
@@ -559,11 +582,15 @@ public actor ClipboardWatcher {
 
     /// Names the missing setup step when the guest is reachable but SSH keys
     /// are not set up; every other error stays as it is.
-    static func explained(_ error: SSHError, destination: String) -> Error {
-        guard case .connectionFailed(let message) = error,
-            message.contains("Permission denied") || message.contains("Host key verification failed")
-        else { return error }
-        return ClipboardSyncError.keyAccessNeeded(destination: destination)
+    static func explained(_ error: SSHError, host: String) -> Error {
+        guard case .connectionFailed(let message) = error else { return error }
+        if message.contains("Host key verification failed") {
+            return ClipboardSyncError.hostNotTrusted(host: host)
+        }
+        if message.contains("Permission denied") {
+            return ClipboardSyncError.keyAccessNeeded(destination: "lume@\(host)")
+        }
+        return error
     }
 
     private func handleSyncError(_ message: String, error: Error) {

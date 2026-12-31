@@ -25,6 +25,7 @@ enum VMStorage {
             && name.utf8.count <= maximumNameLength
             && !name.contains("/")
             && !name.hasPrefix(stagingPrefix)
+            && name.lowercased() != SharedFolderStore.directoryName
             && !name.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7f }
         guard isValid else { throw HomeError.invalidVMName(name) }
     }

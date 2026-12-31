@@ -47,7 +47,7 @@ Clipboard sync and the viewer's copy and paste buttons use your SSH key, never
 the guest password. Set it up once for each VM, with its address from `lume ls`:
 
 ```bash
-ssh-copy-id lume@192.168.64.2
+ssh-copy-id -F /dev/null lume@192.168.64.2
 ```
 
 If SSH reports a changed host key because a new VM got an old VM's address,

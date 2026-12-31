@@ -70,6 +70,19 @@ func guestTextWriteIsUTF8(repeats: Int) throws {
     #expect(output == text)
 }
 
+@Test("A clipboard write counts only when the guest confirms it", arguments: [1, 40_000])
+func guestWriteIsConfirmed(repeats: Int) throws {
+    let text = String(repeating: "a", count: repeats)
+    let write = ClipboardWatcher.guestTextWriteCommand(Data(text.utf8))
+    let written = try runAsGuest(ClipboardWatcher.confirmedWriteCommand(write))
+    #expect(written.hasPrefix(text))
+    #expect(ClipboardWatcher.confirmsWrite(SSHResult(exitCode: 0, output: written)))
+
+    let failed = try runAsGuest(ClipboardWatcher.confirmedWriteCommand("exit 3"))
+    #expect(!ClipboardWatcher.confirmsWrite(SSHResult(exitCode: 0, output: failed)))
+    #expect(!ClipboardWatcher.confirmsWrite(SSHResult(exitCode: 0, output: "")))
+}
+
 @Test("Text beyond ASCII is read from the guest as UTF-8")
 func guestTextReadIsUTF8() throws {
     // No image on the clipboard, whatever this Mac's holds.

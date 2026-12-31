@@ -31,6 +31,11 @@ func clipboardSSHKeyIgnoresRedirects() throws {
           ControlMaster auto
           ControlPath /tmp/lume-test-%h
           IdentityFile /tmp/lume-test-key
+          StdinNull yes
+          ForkAfterAuthentication yes
+          RemoteCommand date
+          SessionType none
+          GSSAPIAuthentication yes
         """.write(to: config, atomically: true, encoding: .utf8)
 
     // -G prints the resolved options and connects to nothing.
@@ -40,20 +45,29 @@ func clipboardSSHKeyIgnoresRedirects() throws {
     let options = result.output.components(separatedBy: "\n")
     #expect(result.exitCode == 0)
     #expect(options.contains("hostname 192.168.64.2"))
-    #expect(options.contains("forwardagent no"))
+    for option in [
+        "forwardagent no", "stdinnull no", "forkafterauthentication no", "sessiontype default",
+        "gssapiauthentication no", "preferredauthentications publickey",
+    ] {
+        #expect(options.contains(option), "\(option)")
+    }
     #expect(options.contains("identityfile /tmp/lume-test-key"))
-    for option in ["remoteforward ", "proxyjump ", "proxycommand ", "controlpath "] {
+    for option in ["remoteforward ", "proxyjump ", "proxycommand ", "controlpath ", "remotecommand "] {
         #expect(!options.contains { $0.hasPrefix(option) && !$0.hasSuffix(" none") })
     }
 }
 
 @Test("A refused SSH key or unknown host key names the setup step")
 func clipboardSSHKeySetupMessage() {
-    for message in ["lume@192.168.64.2: Permission denied (publickey).", "Host key verification failed."] {
-        let error = ClipboardWatcher.explained(.connectionFailed(message), destination: "lume@192.168.64.2")
-        #expect(error.localizedDescription.contains("ssh-copy-id lume@192.168.64.2"))
-    }
-    let other = ClipboardWatcher.explained(.connectionFailed("Connection refused"), destination: "x")
+    let host = "192.168.64.2"
+    let refused = ClipboardWatcher.explained(
+        .connectionFailed("lume@192.168.64.2: Permission denied (publickey)."), host: host)
+    #expect(refused.localizedDescription.contains("ssh-copy-id -F /dev/null lume@192.168.64.2"))
+    #expect(!refused.localizedDescription.contains("ssh-keygen"))
+    let untrusted = ClipboardWatcher.explained(
+        .connectionFailed("Host key verification failed."), host: host)
+    #expect(untrusted.localizedDescription.contains("ssh-keygen -R 192.168.64.2"))
+    let other = ClipboardWatcher.explained(.connectionFailed("Connection refused"), host: host)
     #expect(other is SSHError)
 }
 

@@ -6,34 +6,58 @@ import Foundation
 struct SharedFolderStore: Sendable {
     let directory: URL
 
+    /// Not a valid VM name: a source build keeps its settings beside its VMs.
+    static let directoryName = ".shared-folders"
+
     static let host = SharedFolderStore(
         directory: LumeLayout.current.configDir
-            .appendingPathComponent("shared-folders", isDirectory: true))
+            .appendingPathComponent(directoryName, isDirectory: true))
 
+    private struct Grant: Codable {
+        let folder: SharedDirectory
+        /// The volume the folder was on when the user chose it.
+        let volume: String?
+    }
+
+    /// The folders chosen for the VM. One whose path now leads to another
+    /// volume is left out; one that is not there is included.
     func load(for vm: VMDirectory) throws -> [SharedDirectory] {
         guard let file = recordFile(for: vm) else { return [] }
-        do {
-            return try JSONDecoder().decode([SharedDirectory].self, from: Data(contentsOf: file))
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return []
-        }
+        return try grants(in: file).filter {
+            !FileManager.default.fileExists(atPath: $0.folder.hostPath)
+                || Self.volume(of: $0.folder) == $0.volume
+        }.map(\.folder)
     }
 
     func remember(_ folder: SharedDirectory, for vm: VMDirectory) throws {
         guard let file = recordFile(for: vm) else {
             throw CocoaError(.featureUnsupported)
         }
-        var folders = try load(for: vm)
-        if let index = folders.firstIndex(where: { $0.isSameDirectory(as: folder) }) {
-            folders[index] = folder
+        var grants = try grants(in: file)
+        let grant = Grant(folder: folder, volume: Self.volume(of: folder))
+        if let index = grants.firstIndex(where: { $0.folder.isSameDirectory(as: folder) }) {
+            grants[index] = grant
         } else {
-            folders.append(folder)
+            grants.append(grant)
         }
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
-        try JSONEncoder().encode(folders).write(to: file, options: .atomic)
+        try JSONEncoder().encode(grants).write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+
+    private func grants(in file: URL) throws -> [Grant] {
+        do {
+            return try JSONDecoder().decode([Grant].self, from: Data(contentsOf: file))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        }
+    }
+
+    private static func volume(of folder: SharedDirectory) -> String? {
+        let url = URL(fileURLWithPath: folder.hostPath).resolvingSymlinksInPath()
+        return try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
     }
 
     /// The record is tied to the directory itself, not its path: it survives a

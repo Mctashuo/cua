@@ -36,7 +36,19 @@ func sharedFolderStoreIdentity() throws {
 
     let record = try #require(
         FileManager.default.contentsOfDirectory(atPath: store.directory.path).first)
+    #expect(throws: (any Error).self) {
+        try VMStorage.validateName(SharedFolderStore.directoryName)
+    }
     let mode = try FileManager.default.attributesOfItem(
         atPath: store.directory.appendingPathComponent(record).path)[.posixPermissions] as? Int
     #expect(mode == 0o600)
+
+    // Another disk mounted at the folder's path does not get its access.
+    let file = store.directory.appendingPathComponent(record)
+    var grants = try #require(
+        JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [[String: Any]])
+    #expect(grants[0]["volume"] is String)
+    grants[0]["volume"] = UUID().uuidString
+    try JSONSerialization.data(withJSONObject: grants).write(to: file)
+    #expect(try vm(renamed).loadSharedFolders().isEmpty)
 }
