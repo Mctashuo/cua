@@ -41,6 +41,18 @@ func keyboardAutomaticCaptureFocus() {
     #expect(starts == [false, false, true, false, false, true, false, true])
 }
 
+@Test("Disabling automatic capture skips fullscreen entry and refocus until a new enabled visit")
+func keyboardAutomaticCaptureDisabled() {
+    var focus = NativeKeyboardCaptureFocus()
+    let entry = focus.update(isFullScreen: true, hasFocus: true, automaticCaptureEnabled: false)
+    focus.reset()
+    let refocus = focus.update(isFullScreen: true, hasFocus: true, automaticCaptureEnabled: false)
+    let duplicate = focus.update(isFullScreen: true, hasFocus: true)
+    focus.reset()
+    let nextVisit = focus.update(isFullScreen: true, hasFocus: true)
+    #expect([entry, refocus, duplicate, nextVisit] == [false, false, false, true])
+}
+
 @MainActor
 @Test("Automatic keyboard capture respects the release shortcut until focus changes")
 func keyboardAutomaticCaptureRelease() throws {

@@ -81,7 +81,7 @@ func nativeInputGestureToggle() {
 }
 
 @MainActor
-@Test("The toolbar gesture option persists for the next viewer")
+@Test("Fullscreen capture and trackpad options persist independently across viewers")
 func nativeInputToolbarPreference() throws {
     let suite = "lume.tests.input.\(UUID().uuidString)"
     let preferences = try #require(UserDefaults(suiteName: suite))
@@ -100,8 +100,16 @@ func nativeInputToolbarPreference() throws {
 
     let presenter = NativeVMDisplayPresenter(preferences: preferences)
     let menu = try options(presenter)
-    let item = try #require(menu.items.first)
-    let exclusive = try #require(menu.items.last)
+    let automaticTitle = "Automatically Capture Input in Full Screen"
+    let advancedTitle = "Capture Advanced Trackpad Gestures"
+    let exclusiveTitle = "Exclusive Trackpad Mode"
+    let automatic = try #require(menu.item(withTitle: automaticTitle))
+    let item = try #require(menu.item(withTitle: advancedTitle))
+    let exclusive = try #require(menu.item(withTitle: exclusiveTitle))
+    #expect(automatic.state == .on)
+    let toggleAutomatic = try #require(automatic.action)
+    #expect(NSApplication.shared.sendAction(toggleAutomatic, to: automatic.target, from: automatic))
+    #expect(automatic.state == .off)
     #expect(exclusive.state == .off)
     #expect(item.state == .on)
     let toggle = try #require(item.action)
@@ -109,24 +117,30 @@ func nativeInputToolbarPreference() throws {
     #expect(item.state == .off)
     let reopened = NativeVMDisplayPresenter(preferences: preferences)
     let restored = try options(reopened)
-    #expect(restored.items.first?.state == .off)
+    #expect(restored.item(withTitle: automaticTitle)?.state == .off)
+    #expect(restored.item(withTitle: advancedTitle)?.state == .off)
     let optIn = try #require(exclusive.action)
     #expect(NSApplication.shared.sendAction(optIn, to: exclusive.target, from: exclusive))
     #expect(item.state == .on)
     #expect(exclusive.state == .on)
     let next = NativeVMDisplayPresenter(preferences: preferences)
     let nextMenu = try options(next)
-    #expect(nextMenu.items.last?.state == .on)
+    #expect(nextMenu.item(withTitle: exclusiveTitle)?.state == .on)
+    #expect(nextMenu.item(withTitle: automaticTitle)?.state == .off)
     #expect(NSApplication.shared.sendAction(toggle, to: item.target, from: item))
     #expect(exclusive.state == .off)
     // A viewer that was already open follows once it gets the focus.
+    #expect(NSApplication.shared.sendAction(toggleAutomatic, to: automatic.target, from: automatic))
     next.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
-    #expect(nextMenu.items.first?.state == .off)
-    #expect(nextMenu.items.last?.state == .off)
+    #expect(nextMenu.item(withTitle: automaticTitle)?.state == .on)
+    #expect(nextMenu.item(withTitle: advancedTitle)?.state == .off)
+    #expect(nextMenu.item(withTitle: exclusiveTitle)?.state == .off)
     // Also when its window stayed key while another app was in front.
+    #expect(NSApplication.shared.sendAction(toggleAutomatic, to: automatic.target, from: automatic))
     #expect(NSApplication.shared.sendAction(optIn, to: exclusive.target, from: exclusive))
     next.applicationDidBecomeActive(
         Notification(name: NSApplication.didBecomeActiveNotification))
-    #expect(nextMenu.items.first?.state == .on)
-    #expect(nextMenu.items.last?.state == .on)
+    #expect(nextMenu.item(withTitle: automaticTitle)?.state == .off)
+    #expect(nextMenu.item(withTitle: advancedTitle)?.state == .on)
+    #expect(nextMenu.item(withTitle: exclusiveTitle)?.state == .on)
 }

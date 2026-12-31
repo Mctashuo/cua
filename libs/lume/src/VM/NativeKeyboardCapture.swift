@@ -7,10 +7,12 @@ import IOKit.hidsystem
 struct NativeKeyboardCaptureFocus {
     private var wasFocusedFullScreen = false
 
-    mutating func update(isFullScreen: Bool, hasFocus: Bool) -> Bool {
+    mutating func update(isFullScreen: Bool, hasFocus: Bool, automaticCaptureEnabled: Bool = true) -> Bool {
         let isFocusedFullScreen = isFullScreen && hasFocus
+        // Track visits even when disabled. Enabling the preference mid-visit
+        // must not let a duplicate focus notification start capture.
         defer { wasFocusedFullScreen = isFocusedFullScreen }
-        return isFocusedFullScreen && !wasFocusedFullScreen
+        return automaticCaptureEnabled && isFocusedFullScreen && !wasFocusedFullScreen
     }
 
     mutating func reset() {
