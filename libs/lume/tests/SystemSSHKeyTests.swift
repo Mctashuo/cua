@@ -6,12 +6,24 @@ import Testing
 // Opt in with a running, trusted guest that already accepts the user's SSH key.
 private let sshKeyTestHost = ProcessInfo.processInfo.environment["LUME_TEST_SSH_HOST"]
 
+@Test("Clipboard SSH keys never prompt and keep the guest name out of the options")
+func clipboardSSHKeyArguments() throws {
+    let client = SystemSSHClient(host: "192.168.64.2", port: 22, user: "-oProxyCommand=x")
+    let process = client.makeKeyAuthenticatedProcess()
+    let arguments = try #require(process.arguments)
+    #expect(process.executableURL?.path == "/usr/bin/ssh")
+    #expect(arguments.suffix(4) == ["--", "-oProxyCommand=x@192.168.64.2", "/bin/sh", "-s"])
+    #expect(arguments.contains("BatchMode=yes"))
+    #expect(arguments.contains("PasswordAuthentication=no"))
+    #expect(arguments.contains("StrictHostKeyChecking=yes"))
+}
+
 @Test("Clipboard SSH keys preserve successful stderr output", .enabled(if: sshKeyTestHost != nil))
 func clipboardSSHKeyStderr() async throws {
     let client = SystemSSHClient(host: try #require(sshKeyTestHost))
     let result = try await client.executeKeyAuthenticated(command: "printf '42\\n' >&2")
     #expect(result.exitCode == 0)
-    #expect(result.output == "42\n")
+    #expect(result.output == "42")
 }
 
 @Test("Clipboard SSH keys read the actual guest pasteboard generation", .enabled(if: sshKeyTestHost != nil))

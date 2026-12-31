@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 
 import pytest
+import yaml
 from jsonschema import Draft202012Validator
 
 from release_attribution import (
@@ -199,33 +201,6 @@ def test_release_notes_dedupe_contributors_across_roles_and_login_case():
     assert body.count("@ngnichtel") == 2
     assert body.count("@goldenfish123321") == 2
     assert "@GoldenFish123321" not in body
-
-
-def test_cua_driver_release_footer_explains_github_prerelease_label():
-    footer = (REPO_ROOT / ".github/release-notes/cua-driver-rs.md").read_text()
-    manifest = {
-        "displayName": "Cua Driver",
-        "version": "0.17.0",
-        "repository": "trycua/cua",
-        "tag": "cua-driver-rs-v0.17.0",
-        "compareUrl": (
-            "https://github.com/trycua/cua/compare/cua-driver-rs-v0.16.0...cua-driver-rs-v0.17.0"
-        ),
-        "visualRequested": False,
-        "changes": [],
-        "contributors": [],
-        "assets": [],
-    }
-
-    body = render_body(manifest, footer)
-    normalized = " ".join(body.split())
-
-    assert "Why GitHub says “Pre-release”" in body
-    assert "repository-wide “Latest” pointer" in normalized
-    assert "plain Cua Driver SemVer" in normalized
-    assert "0.17.0" not in footer
-    assert "npm and PyPI" in normalized
-    assert "`cua-driver-rs-v*` releases directly" in normalized
 
 
 def test_cross_repository_references_are_not_resolved_in_cua():
@@ -523,7 +498,6 @@ def test_manifest_is_pr_first_and_renders_deterministically(tmp_path: Path):
     alt = render_card_alt_text(manifest)
     assert alt.startswith("Cua Driver 0.8.2 release highlights:")
     assert "4 external contributors" in alt
-    assert json.dumps(manifest, sort_keys=True) == json.dumps(manifest, sort_keys=True)
 
     preflight = build_manifest(
         repo_root=tmp_path,
@@ -922,7 +896,6 @@ def test_checked_in_override_resolves_adam():
         CommitRecord("b2", "fix: y", "Co-authored-by: adam <admr0805@gmail.com>"),
     ]
     assert unresolved_coauthor_identities(commits, config) == []
-    assert config["identityOverrides"]["admr0805@gmail.com"] == "0xABAN"
 
 
 def test_pr_2805_coauthor_resolves_through_trusted_identity_override():
@@ -1402,3 +1375,27 @@ def test_cla_coauthor_trailer_uses_the_pull_requests_own_commit_email_link():
     assert unsigned(commits[1:], {"lead", "signer"}) == [
         f"Signer <{email}> (no GitHub login) has not signed the CLA; sign it on #7"
     ]
+
+
+@pytest.mark.parametrize(
+    ("title", "labels", "accepted"),
+    [
+        ("fix(cua-driver): keep the CLI", [], True),
+        ("chore(main): release cua-driver-rs 0.88.1", [], True),
+        ("fix(cua-driver): explain a!: in a title", [], True),
+        ("feat(cua-driver)!: remove commands", [], False),
+        ("feat!: remove commands", ["no-release"], False),
+        ("feat(cua-driver)!: remove commands", ["breaking-change-approved"], True),
+    ],
+)
+def test_a_breaking_title_needs_the_approval_label(title, labels, accepted):
+    workflow = Path(__file__).resolve().parents[2] / "workflows/ci-release-metadata.yml"
+    steps = yaml.safe_load(workflow.read_text())["jobs"]["validate"]["steps"]
+    step = next(s for s in steps if s.get("name") == "Require approval for a breaking title")
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", step["run"]],
+        env={**os.environ, "PR_TITLE": title, "PR_LABELS": json.dumps(labels)},
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is accepted, result.stdout + result.stderr

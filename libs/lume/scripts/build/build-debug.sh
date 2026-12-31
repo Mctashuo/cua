@@ -1,4 +1,6 @@
 #!/bin/sh
+
+# A failed step must not go on to sign and ship what an earlier build left.
 set -eu
 
 # Get the directory where this script is located
@@ -10,5 +12,7 @@ LUME_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$LUME_DIR"
 
 swift build --product lume
-codesign --force --entitlements resources/lume.entitlements --sign - .build/debug/lume
+# macOS kills an ad-hoc signed binary that has the restricted
+# com.apple.vm.networking entitlement, so use the local entitlements.
+codesign --force --entitlements resources/lume.local.entitlements --sign - .build/debug/lume
 sh "$SCRIPT_DIR/verify-virtualization-signature.sh" .build/debug/lume

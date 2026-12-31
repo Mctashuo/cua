@@ -81,12 +81,9 @@ fn parse(key: &str, value: &Value, limits: WalkLimits) -> Result<Option<usize>, 
 
 impl WalkDefaults {
     /// A saved budget replaces both the normal and first-snapshot defaults.
-    pub fn resolve_timeout(self, value: Option<&Value>, first_read: Option<u64>) -> u64 {
-        if value.is_some() {
-            return crate::tool_schema::resolve_timeout_ms(value);
-        }
-        self.timeout_ms
-            .map(|ms| ms as u64)
+    pub fn resolve_timeout(self, requested: Option<u64>, first_read: Option<u64>) -> u64 {
+        requested
+            .or(self.timeout_ms.map(|ms| ms as u64))
             .or(first_read)
             .unwrap_or(TIMEOUT_MS_DEFAULT)
             .clamp(TIMEOUT_MS_MIN, TIMEOUT_MS_MAX)
@@ -138,34 +135,24 @@ pub fn set_at(
     if updates.is_empty() {
         return Ok((load_from(path, limits), Vec::new()));
     }
-    let mut root: Value = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
-    let object = root.as_object_mut().expect("root is an object");
-    let section = object.entry(SECTION).or_insert_with(|| json!({}));
-    if !section.is_object() {
-        *section = json!({});
-    }
-    let section = section.as_object_mut().expect("section is an object");
     let mut keys = Vec::new();
-    for (key, value) in updates {
-        match value {
-            Some(n) => section.insert(field(key).into(), json!(n)),
-            None => section.remove(field(key)),
+    crate::config_file::update_at(path, |config| {
+        let mut section = match config.remove(SECTION) {
+            Some(Value::Object(section)) => section,
+            _ => Map::new(),
         };
-        keys.push(key);
-    }
-    if section.is_empty() {
-        object.remove(SECTION);
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let body = serde_json::to_string_pretty(&root).map_err(|error| error.to_string())?;
-    std::fs::write(path, body)
-        .map_err(|error| format!("failed to persist get_window_state defaults: {error}"))?;
+        for (key, value) in updates {
+            match value {
+                Some(n) => section.insert(field(key).into(), json!(n)),
+                None => section.remove(field(key)),
+            };
+            keys.push(key);
+        }
+        if !section.is_empty() {
+            config.insert(SECTION.into(), section.into());
+        }
+    })
+    .map_err(|error| format!("failed to persist get_window_state defaults: {error}"))?;
     Ok((load_from(path, limits), keys))
 }
 
@@ -301,7 +288,7 @@ pub fn config_schema_properties(limits: WalkLimits) -> Map<String, Value> {
             "description": format!(
                 "Save the tree walk budget in milliseconds ({TIMEOUT_MS_MIN} to {TIMEOUT_MS_MAX}, or 0 to clear). \
                  Applies immediately to every get_window_state read that omits timeout_ms, including \
-                 the first read, run_steps observe and run_script getState. An explicit timeout_ms wins."
+                 the first read and run_steps observe. An explicit timeout_ms wins."
             ),
         }),
     );
@@ -356,6 +343,45 @@ mod tests {
             })
         );
         assert_eq!(load_from(&path, MAC), saved);
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(&dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for text in [r#"{"telemetry_enabled": false,}"#, "[1]"] {
+            std::fs::write(&path, text).unwrap();
+            assert!(set_at(&path, &json!({MAX_ELEMENTS_KEY: 800}), MAC).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn concurrent_writes_all_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(&dir);
+        let start = std::sync::Barrier::new(3);
+        for n in 1..=40 {
+            std::thread::scope(|scope| {
+                for key in KEYS {
+                    let (path, start) = (&path, &start);
+                    scope.spawn(move || {
+                        start.wait();
+                        set_at(path, &json!({key: n + 100}), LINUX).unwrap();
+                    });
+                }
+            });
+            let saved = Some(n + 100);
+            assert_eq!(
+                load_from(&path, LINUX),
+                WalkDefaults {
+                    max_elements: saved,
+                    timeout_ms: saved,
+                    max_depth: saved,
+                }
+            );
+        }
     }
 
     #[test]
@@ -435,15 +461,17 @@ mod tests {
         for ms in [100, 120_000] {
             set_at(&path, &json!({TIMEOUT_KEY: ms}), LINUX).unwrap();
             let saved = load_from(&path, LINUX);
-            for first_read in [None, Some(2_000)] {
+            for first_read in [None, Some(2_000), Some(4_000)] {
                 assert_eq!(saved.resolve_timeout(None, first_read), ms);
-                assert_eq!(saved.resolve_timeout(Some(&json!(750)), first_read), 750);
+                assert_eq!(saved.resolve_timeout(Some(750), first_read), 750);
             }
         }
         let (cleared, _) = set_at(&path, &json!({TIMEOUT_KEY: 0}), LINUX).unwrap();
         assert_eq!(cleared.resolve_timeout(None, None), TIMEOUT_MS_DEFAULT);
         assert_eq!(cleared.resolve_timeout(None, Some(2_000)), 2_000);
-        assert_eq!(cleared.resolve_timeout(Some(&json!(750)), Some(2_000)), 750);
+        assert_eq!(cleared.resolve_timeout(None, Some(4_000)), 4_000);
+        assert_eq!(cleared.resolve_timeout(Some(750), Some(2_000)), 750);
+        assert_eq!(cleared.resolve_timeout(Some(750), Some(4_000)), 750);
     }
 
     #[test]

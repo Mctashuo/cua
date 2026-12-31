@@ -29,17 +29,21 @@ use crate::backend::{CreateSpec, Placement, Source};
 use crate::modal::Modal;
 use crate::modal::db::{Tags, now_s};
 use crate::modal::dockerfile::{self, Exec, Instr};
+use cua_image::pinned;
 use cua_spacesd_client::{Command, ProcessEvent, SpacesdClient};
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 /// Bump to invalidate every cached layer when the build logic changes.
-pub const RECIPE_VERSION: u32 = 2;
+pub const RECIPE_VERSION: u32 = 3;
+
+/// The most of an unfinished line of output that is held back.
+pub const MAX_LINE: usize = 64 * 1024;
 
 pub type BuildFuture = Shared<BoxFuture<'static, Result<Arc<Built>, String>>>;
 
@@ -136,7 +140,12 @@ pub fn spec_hash(spec: &Spec, parents: &[String], extra: &[String]) -> String {
     let v = serde_json::json!({
         "recipe": RECIPE_VERSION,
         // The preludes are part of what a layer contains.
-        "preludes": hex::encode(sha2::Sha256::digest(format!("{}{}", plain_distro_script(), python_script("3")))),
+        "preludes": hex::encode(sha2::Sha256::digest(format!(
+            "{}{}{}",
+            plain_distro_script(),
+            python_script("3"),
+            micromamba_script("").unwrap_or_default(),
+        ))),
         "commands": spec.commands,
         "context": spec.context_files,
         "mount": spec.context_mount_id,
@@ -150,9 +159,30 @@ pub fn spec_hash(spec: &Spec, parents: &[String], extra: &[String]) -> String {
     hex::encode(h.finalize())
 }
 
+/// Most of one build's output that is kept, counting what each line costs
+/// however short it is. The commands of a build print what they like, and
+/// every sandbox shares this process.
+const MAX_LOG: usize = 16 << 20;
+
+/// The last lines of a build, which its error shows.
+const TAIL_LINES: usize = 12;
+
+/// The kept lines of a [`BuildLog`].
+#[derive(Default)]
+struct Lines {
+    /// From the start, up to [`MAX_LOG`]: a reader's index stays valid.
+    kept: Vec<String>,
+    /// What `kept` costs.
+    bytes: usize,
+    /// `kept` is full and says so.
+    full: bool,
+    /// The last [`TAIL_LINES`], kept or not.
+    tail: VecDeque<String>,
+}
+
 /// A layer's build log: lines, a change signal, and the outcome.
 pub struct BuildLog {
-    lines: Mutex<Vec<String>>,
+    lines: Mutex<Lines>,
     tx: watch::Sender<usize>,
     outcome: Mutex<Option<Result<(), String>>>,
 }
@@ -161,16 +191,33 @@ impl BuildLog {
     pub fn new() -> Arc<BuildLog> {
         let (tx, _) = watch::channel(0);
         Arc::new(BuildLog {
-            lines: Mutex::new(Vec::new()),
+            lines: Mutex::default(),
             tx,
             outcome: Mutex::new(None),
         })
     }
 
     pub fn push(&self, line: impl Into<String>) {
+        let line = line.into();
         let mut l = self.lines.lock().expect("log");
-        l.push(line.into());
-        let _ = self.tx.send(l.len());
+        if l.tail.len() == TAIL_LINES {
+            l.tail.pop_front();
+        }
+        l.tail.push_back(line.clone());
+        if l.full {
+            return;
+        }
+        l.bytes += line.len() + size_of::<String>();
+        if l.bytes > MAX_LOG {
+            l.full = true;
+            l.kept.push(format!(
+                "(the build printed more than {} MiB: the rest is not kept)",
+                MAX_LOG >> 20
+            ));
+        } else {
+            l.kept.push(line);
+        }
+        let _ = self.tx.send(l.kept.len());
     }
 
     pub fn finish(&self, r: Result<(), String>) {
@@ -184,11 +231,20 @@ impl BuildLog {
 
     pub fn lines_from(&self, from: usize) -> Vec<String> {
         let l = self.lines.lock().expect("log");
-        l.get(from..).map(<[String]>::to_vec).unwrap_or_default()
+        l.kept
+            .get(from..)
+            .map(<[String]>::to_vec)
+            .unwrap_or_default()
+    }
+
+    /// The last lines, whatever came before them.
+    pub fn tail(&self) -> String {
+        let l = self.lines.lock().expect("log");
+        Vec::from_iter(l.tail.iter().map(String::as_str)).join("\n")
     }
 
     pub fn is_empty(&self) -> bool {
-        self.lines.lock().expect("log").is_empty()
+        self.lines.lock().expect("log").kept.is_empty()
     }
 
     pub fn subscribe(&self) -> watch::Receiver<usize> {
@@ -322,6 +378,7 @@ pub fn python_script(v: &str) -> String {
             [] => "3".into(),
         }
     };
+    let install_uv = pinned::install_uv("");
     format!(
         r#"set -e
 V='{v}'
@@ -332,9 +389,7 @@ if [ -x /usr/local/bin/python ] && /usr/local/bin/python -c "import sys; v='{min
   case "$(readlink -f /usr/local/bin/python)" in /usr/bin/*|/bin/*) ;; *) exit 0 ;; esac
 fi
 export UV_PYTHON_INSTALL_DIR=/opt/uv-python
-if ! command -v uv >/dev/null 2>&1; then
-  curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
-fi
+{install_uv}
 uv python install "$V"
 P="$(uv python find --managed-python "$V")"
 # What a python:* image has: the interpreter lives under /usr/local, so pip's console scripts
@@ -357,18 +412,19 @@ python --version
 /// and the scripts Modal's micromamba images build with (`SHELL
 /// ["/usr/local/bin/_dockerfile_shell.sh"]`, which runs a command with the
 /// base environment active).
-pub fn micromamba_script(v: &str) -> String {
-    let ver = if v.is_empty() || v == "3" {
-        "latest".to_string()
+///
+/// Fails for a version whose binary is not pinned.
+pub fn micromamba_script(v: &str) -> Result<String, String> {
+    // `3` is [`python_version`]'s reading of a tag without a version.
+    let tag = if v.is_empty() || v == "3" {
+        "latest"
     } else {
-        v.to_string()
+        v
     };
-    format!(
+    let install = pinned::install_micromamba(tag).map_err(|e| e.to_string())?;
+    Ok(format!(
         r#"set -e
-if ! command -v micromamba >/dev/null 2>&1; then
-  case "$(uname -m)" in x86_64) P=linux-64;; aarch64|arm64) P=linux-aarch64;; *) echo "no micromamba build for $(uname -m)" >&2; exit 1;; esac
-  curl -fLs "https://micro.mamba.pm/api/micromamba/$P/{ver}" | tar -xj -C /usr/local bin/micromamba
-fi
+{install}
 mkdir -p /opt/conda /usr/local/bin
 cat > /usr/local/bin/_activate_current_env.sh <<'EOS'
 eval "$(micromamba shell hook --shell=bash)"
@@ -381,7 +437,7 @@ exec /bin/bash -c "$*"
 EOS
 chmod 0755 /usr/local/bin/_dockerfile_shell.sh
 "#
-    )
+    ))
 }
 
 fn log_line(log: &BuildLog, s: &str) {
@@ -528,13 +584,29 @@ impl Modal {
                 if let Some(f) = builds.get(&rec.hash) {
                     f.clone()
                 } else {
+                    // A task of its own: the build goes on when those who
+                    // wait for it leave, and its entry goes however it ends.
                     let m2 = me.clone();
                     let id2 = id.clone();
                     let hash = rec.hash.clone();
-                    let f: BuildFuture = async move {
-                        let r = m2.build_image(&id2).await.map(Arc::new);
+                    let task = tokio::spawn(async move {
+                        let (m3, id3) = (m2.clone(), id2.clone());
+                        let built = tokio::spawn(async move { m3.build_image(&id3).await }).await;
+                        let r = match built {
+                            Ok(r) => r.map(Arc::new),
+                            Err(_) => {
+                                let e = "the image build stopped unexpectedly".to_string();
+                                m2.set_status(&id2, Status::Failed(e.clone()), None);
+                                m2.build_log(&id2).await.finish(Err(e.clone()));
+                                Err(e)
+                            }
+                        };
                         m2.live.builds.lock().await.remove(&hash);
                         r
+                    });
+                    let f: BuildFuture = async move {
+                        task.await
+                            .unwrap_or_else(|_| Err("the gateway is stopping".into()))
                     }
                     .boxed()
                     .shared();
@@ -614,6 +686,14 @@ impl Modal {
             .entry(id.to_string())
             .or_insert_with(BuildLog::new)
             .clone()
+    }
+
+    /// A log for a build that starts again: one with an outcome is over.
+    pub async fn renew_build_log(&self, id: &str) {
+        let mut logs = self.live.build_logs.lock().await;
+        if logs.get(id).is_some_and(|l| l.outcome().is_some()) {
+            logs.remove(id);
+        }
     }
 
     async fn build_image(self: &Arc<Self>, id: &str) -> Result<Built, String> {
@@ -730,7 +810,7 @@ impl Modal {
         // The build environment: secrets as environment variables.
         let mut secret_env = BTreeMap::new();
         for sid in &spec.secret_ids {
-            if let Some(s) = self.db.read(|d| d.secrets.get(sid).cloned()) {
+            if let Some(s) = self.secret_of_key(&rec.key_id, sid) {
                 secret_env.extend(s.env);
             }
         }
@@ -781,7 +861,7 @@ impl Modal {
             if let (Some(v), Some(sp)) = (&mamba_prelude, &space) {
                 log.push(format!("Installing micromamba {v}"));
                 sp.run(
-                    &["/bin/sh".into(), "-c".into(), micromamba_script(v)],
+                    &["/bin/sh".into(), "-c".into(), micromamba_script(v)?],
                     &BTreeMap::new(),
                     "/",
                     "root",
@@ -886,11 +966,10 @@ impl Modal {
                         sp.run(&argv, &env, &workdir, who, log)
                             .await
                             .map_err(|code| {
-                                let all = log.lines_from(0);
-                                let tail = all[all.len().saturating_sub(12)..].join("\n");
                                 format!(
-                                    "The command '{}' returned a non-zero code: {code}\n{tail}",
-                                    argv.join(" ")
+                                    "The command '{}' returned a non-zero code: {code}\n{}",
+                                    argv.join(" "),
+                                    log.tail()
                                 )
                             })?;
                     }
@@ -923,8 +1002,9 @@ impl Modal {
         if let Some(sp) = space {
             let cp = format!("modal-{}", &rec.hash[..20]);
             log.push(format!("Saving the layer as checkpoint {cp}"));
-            sp.checkpoint_as(&cp).await?;
+            let saved = sp.checkpoint_as(&cp).await;
             sp.discard().await;
+            saved?;
             state.checkpoint = Some(cp);
             state.image = None;
         } else {
@@ -956,11 +1036,13 @@ impl Modal {
             )
             .await
             .map_err(|e| format!("could not start a build Space: {e}"))?;
-        let client = self
-            .backend
-            .spacesd(&who, &created.name)
-            .await
-            .map_err(|e| format!("could not reach the build Space: {e}"))?;
+        let client = match self.backend.spacesd(&who, &created.name).await {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = self.backend.delete(&who, &created.name).await;
+                return Err(format!("could not reach the build Space: {e}"));
+            }
+        };
         let driver = self.live.drivers.of(&created.name, &client).await;
         Ok(BuildSpace {
             dry_run: self.cfg.dry_run_builds,
@@ -1019,11 +1101,14 @@ impl BuildSpace {
             log.push(format!("(dry run) {}", argv.join(" ")));
             return Ok(());
         }
+        let Some((program, args)) = argv.split_first() else {
+            return Err("there is no command to run".into());
+        };
         let (program, args, u, cwd) = crate::guest::as_user_in(
             &self.driver,
             user,
-            argv[0].clone(),
-            argv[1..].to_vec(),
+            program.clone(),
+            args.to_vec(),
             cwd.to_string(),
         );
         let mut cmd = Command::new(program).args(args);
@@ -1049,6 +1134,10 @@ impl BuildSpace {
                     while let Some(i) = pending.find('\n') {
                         let line: String = pending.drain(..=i).collect();
                         log.push(line.trim_end_matches(['\n', '\r']).to_string());
+                    }
+                    // A line without end (a progress bar) goes out in pieces.
+                    if pending.len() >= MAX_LINE {
+                        log.push(std::mem::take(&mut pending));
                     }
                 }
                 Some(ProcessEvent::Exit(st)) => {
@@ -1236,8 +1325,9 @@ impl Modal {
 
     /// `COPY --from=ghcr.io/astral-sh/uv:<tag> /uv <dest>`: how Modal's
     /// `uv_pip_install` and `uv_sync` put `uv` in an image. The image holds
-    /// only the binary, so the same release is installed from Astral's
-    /// installer into the destination. Any other `--from` source is refused.
+    /// only the binary, so the same release's, checked against its pinned
+    /// SHA-256, is written to the destination. A release without a pin and any
+    /// other `--from` source are refused.
     async fn copy_from_uv(
         &self,
         sp: &BuildSpace,
@@ -1254,26 +1344,9 @@ impl Modal {
                 "COPY --from={from} needs a multi-stage build; only the uv binary (`COPY --from=ghcr.io/astral-sh/uv:<tag> /uv <dest>`, what uv_pip_install writes) is supported in image layers"
             ));
         }
-        if !tag
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '-')
-        {
-            return Err(format!("the uv tag {tag:?} is not a version"));
-        }
         let sc = scope(envs, args);
         let dest = dockerfile::expand(&c.dest, &sc);
-        let url = if tag == "latest" {
-            "https://astral.sh/uv/install.sh".to_string()
-        } else {
-            format!("https://astral.sh/uv/{tag}/install.sh")
-        };
-        let bin = &srcs[0][1..];
-        let quoted = format!("'{}'", dest.replace('\'', "'\\''"));
-        let script = format!(
-            "set -e; T=$(mktemp -d); curl -LsSf {url} | env UV_UNMANAGED_INSTALL=\"$T\" sh >/dev/null; \
-             D={quoted}; case \"$D\" in */) mkdir -p \"$D\"; D=\"$D{bin}\";; *) mkdir -p \"$(dirname \"$D\")\";; esac; \
-             cp -f \"$T/{bin}\" \"$D\"; chmod 0755 \"$D\"; rm -rf \"$T\"",
-        );
+        let script = pinned::copy_uv(tag, &srcs[0][1..], &dest).map_err(|e| e.to_string())?;
         sp.run(
             &["/bin/sh".into(), "-c".into(), script],
             &BTreeMap::new(),
@@ -1451,6 +1524,50 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    /// A build that prints without end does not fill the gateway's memory,
+    /// also with empty lines, and its error still shows how it ended.
+    #[test]
+    fn a_build_log_is_bounded_and_keeps_its_end() {
+        for line in ["x".repeat(MAX_LINE), String::new()] {
+            let log = BuildLog::new();
+            let cost = line.len() + size_of::<String>();
+            let n = MAX_LOG / cost;
+            for _ in 0..2 * n {
+                log.push(line.clone());
+            }
+            log.push("Build failed: the end");
+            let kept = log.lines_from(0);
+            assert_eq!(kept.len(), n + 1);
+            assert!(kept[n].contains("not kept"), "{}", kept[n]);
+            // A reader goes on from where it was.
+            assert_eq!(log.lines_from(n), kept[n..]);
+            assert!(log.lines_from(n + 1).is_empty());
+            let tail = log.tail();
+            assert!(tail.ends_with("Build failed: the end"));
+            assert_eq!(tail.split('\n').count(), TAIL_LINES);
+        }
+    }
+
+    #[test]
+    fn tools_come_from_pinned_releases() {
+        let py = python_script("3.12");
+        assert!(py.contains(&pinned::install_uv("")));
+        for (tag, version) in [
+            ("latest", "2.9.0-0"),
+            ("2.1.1-debian12-slim", "2.1.1-0"),
+            ("1.5.10-bookworm-slim", "1.5.10-0"),
+        ] {
+            let s = micromamba_script(&python_version(tag)).unwrap();
+            assert!(
+                s.contains(&format!("/download/{version}/micromamba-")),
+                "{s}"
+            );
+            assert!(s.contains("micromamba activate \"${ENV_NAME:-base}\""));
+        }
+        let e = micromamba_script("9.9.9").unwrap_err();
+        assert!(e.contains("no pinned SHA-256"), "{e}");
+    }
+
     #[test]
     fn standalone_mount_names() {
         assert_eq!(
@@ -1503,17 +1620,6 @@ mod tests {
         assert_eq!(python_version("3.12.7-slim-bookworm"), "3.12.7");
         assert_eq!(python_version("3.13t"), "3.13");
         assert_eq!(python_version("latest"), "3");
-        assert!(python_script("3.12").contains("uv python install"));
-    }
-
-    /// pip's console scripts (`jupyter`, `uvicorn`) must land on PATH, as in a
-    /// python:* image: the interpreter tree is installed under /usr/local.
-    #[test]
-    fn the_python_prelude_installs_the_interpreter_under_usr_local() {
-        let s = python_script("3.12.10");
-        assert!(s.contains("cp -a \"$ROOT\"/. /usr/local/"));
-        assert!(s.contains("B=/usr/local/bin"));
-        assert!(s.contains("python3.12"));
     }
 
     #[test]

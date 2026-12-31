@@ -1,4 +1,6 @@
 #!/bin/sh
+
+# A failed step must not go on to sign and ship what an earlier build left.
 set -eu
 
 # Get the directory where this script is located
@@ -36,10 +38,11 @@ if [ -f "./resources/embedded.provisionprofile" ]; then
   cp "./resources/embedded.provisionprofile" "$APP_BUNDLE/Contents/embedded.provisionprofile"
 fi
 
-# Ad-hoc sign the bundle
-# Signing the bundle signs its main executable too. Pass entitlements on this
-# final signing operation so they are not stripped from the executable.
-codesign --force --entitlements ./resources/lume.entitlements --sign - "$APP_BUNDLE"
+# Ad-hoc sign the bundle. This also signs its executable, so the entitlements
+# belong here: signing the bundle without them removes them. macOS kills an
+# ad-hoc signed binary that has the restricted com.apple.vm.networking
+# entitlement, so use the local entitlements.
+codesign --force --entitlements ./resources/lume.local.entitlements --sign - "$APP_BUNDLE"
 sh "$SCRIPT_DIR/verify-virtualization-signature.sh" "$APP_BUNDLE"
 
 # Create wrapper script

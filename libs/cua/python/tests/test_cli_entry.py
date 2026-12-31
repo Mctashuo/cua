@@ -5,6 +5,10 @@ how to install it."""
 from __future__ import annotations
 
 import os
+import signal
+from types import SimpleNamespace
+
+import pytest
 
 from cua import _cli
 
@@ -70,6 +74,45 @@ def test_the_cli_is_handed_the_wheel_spacesd(monkeypatch, tmp_path) -> None:
     assert seen["env"] == "/mine"
 
 
+def test_the_cli_is_handed_the_wheel_netgw_unless_sibling_or_env(monkeypatch, tmp_path) -> None:
+    cli_dir = tmp_path / "cli"
+    cli_dir.mkdir()
+    exe = cli_dir / "cua"
+    exe.write_bytes(b"")
+    gw = tmp_path / "wheel-bin" / _cli.NETGW_EXE
+    gw.parent.mkdir()
+    gw.write_bytes(b"")
+    seen = {}
+    monkeypatch.setattr(_cli, "binary", lambda: exe)
+    monkeypatch.setattr(_cli, "spacesd", lambda: None)
+    monkeypatch.setattr(_cli, "netgw", lambda: gw)
+    monkeypatch.delenv(_cli.NETGW_ENV, raising=False)
+
+    def run_once():
+        seen.clear()
+
+        def fake_exec(path, argv):
+            seen["env"] = os.environ.get(_cli.NETGW_ENV)
+            raise SystemExit(0)
+
+        monkeypatch.setattr(_cli.os, "execv", fake_exec)
+        monkeypatch.setattr(_cli.subprocess, "call", lambda argv: fake_exec(argv[0], argv))
+        try:
+            _cli.main()
+        except SystemExit:
+            pass
+        return seen.get("env")
+
+    assert run_once() == str(gw)
+    # A value the user set wins.
+    monkeypatch.setenv(_cli.NETGW_ENV, "/mine-gw")
+    assert run_once() == "/mine-gw"
+    # A sibling next to the CLI binary (e.g. thin wheel cache or CUA_CLI_BINARY) is not overridden.
+    monkeypatch.delenv(_cli.NETGW_ENV, raising=False)
+    (cli_dir / _cli.NETGW_EXE).write_bytes(b"")
+    assert run_once() is None
+
+
 def test_the_source_pyproject_pins_no_cua_cli() -> None:
     # Source and editable installs of libs/cua/python must resolve without
     # a cua-cli of the checkout's version on an index; build_wheel.py adds
@@ -95,3 +138,38 @@ def test_a_built_wheel_with_its_cli_requires_it_at_its_version() -> None:
     requires = [r.replace(" ", "") for r in metadata.requires("cua") or []]
     assert f"cua-cli=={metadata.version('cua')}" in requires
     assert metadata.version("cua-cli") == metadata.version("cua")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows starts a child instead of exec")
+def test_a_cli_that_cannot_run_is_a_plain_error(monkeypatch, tmp_path, capsys) -> None:
+    exe = tmp_path / "cua"
+    exe.write_bytes(b"not a program")
+    monkeypatch.setattr(_cli, "binary", lambda: exe)
+    assert _cli.main() == 126
+    err = capsys.readouterr().err
+    assert str(exe) in err and err.count("\n") == 1
+
+
+def test_ctrl_c_on_windows_is_left_to_the_cli(monkeypatch, tmp_path) -> None:
+    """`subprocess.call` kills its child when this process gets the Ctrl-C."""
+
+    def call(argv):
+        signal.raise_signal(signal.SIGINT)  # the console sends it to both
+        return 7
+
+    monkeypatch.setattr(_cli, "binary", lambda: tmp_path / "cua.exe")
+    monkeypatch.setattr(_cli, "os", SimpleNamespace(name="nt", environ=dict(os.environ)))
+    monkeypatch.setattr(_cli, "subprocess", SimpleNamespace(call=call))
+    before = {s: signal.getsignal(s) for s in (signal.SIGINT, getattr(signal, "SIGBREAK", signal.SIGINT))}
+    interrupted = False
+    # A background job may start with Ctrl-C ignored; Python's default raises.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        code = _cli.main()
+    except KeyboardInterrupt:
+        interrupted = True
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+    assert not interrupted
+    assert code == 7

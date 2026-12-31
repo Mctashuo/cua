@@ -177,12 +177,6 @@ security unlock-keychain "$SIGNING_KEYCHAIN"
 export CUA_DRIVER_LOCAL_SIGNING_KEYCHAIN="$SIGNING_KEYCHAIN"
 ```
 
-Keep the login Keychain in the search list. Computer History adds its key to
-the default login Keychain and reads it back through the search list, so a list
-with only the signing keychain fails the history gate with
-`history_key_unavailable`. The acceptance runner refuses such a list before it
-builds.
-
 The first strict local install creates and imports the self-signed identity,
 then stops without replacing the app if the new certificate is not usable yet.
 Run it once, then open Keychain Access in the VM display, select the
@@ -251,8 +245,8 @@ read `AXFocusedWindow` through System Events UI scripting, which needs it. The
 switch is saved only after the admin-password dialog accepts the account
 password; until then the runner's `AXRole` probe still fails. A driver can
 answer that dialog only when its daemon runs in unrestricted mode; any other
-mode refuses input to system security and consent prompts with
-`security_prompt_protected`. The
+mode can only dismiss system security and consent prompts, and refuses other
+input to them with `security_prompt_protected`. The
 runner checks both Terminal grants before it builds. CuaDriverLocal app enumeration must not ask for System
 Events. Target-specific Automation prompts may still appear later when a user
 explicitly requests an Apple Events-backed browser or app operation; do not
@@ -407,11 +401,8 @@ libs/cua-driver/scripts/sync-vm-worktree.sh push "lume@${VM_IP}" '~/cua'
 
 Open Terminal in the VM display and run the single guest entrypoint. Do not run
 it over SSH: GUI fixtures must inherit the logged-in console session. The
-runner asks for the dedicated keychain password and then the console user's
-login Keychain password after each worker boot. The explicit second unlock is
-required because a fresh public image can leave the login Keychain locked even
-after automatic GUI login. Use the same local VM credential for both prompts,
-and do not put it in the repository, image, logs, or artifacts.
+runner asks for the dedicated signing keychain password after each worker boot.
+Keep it out of the repository, image, logs, and artifacts.
 
 ```bash
 cd ~/cua

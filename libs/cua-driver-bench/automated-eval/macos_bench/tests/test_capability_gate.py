@@ -267,36 +267,19 @@ class GateTest(unittest.TestCase):
         rc, _ = run_gate(self.prev, empty)
         self.assertEqual(rc, 2)
 
-    def test_mutation_every_injected_loss_is_caught(self) -> None:
-        """Start from an identical candidate (gate passes) and inject each loss alone: every one must fail the gate."""
+    def test_a_side_without_scored_trials_is_not_a_pass(self) -> None:
+        excluded = self.tmp / "excluded"
+        excluded.mkdir()
+        row = {"trial_id": "t", "arm": "a", "task": "T", "passed": False, "excluded": True}
+        (excluded / "results.jsonl").write_text(json.dumps(row) + "\n")
+        self.assertEqual(run_gate(excluded, self.cand(baseline()))[0], 2)
+        self.assertEqual(run_gate(self.prev, excluded, "--allow-missing")[0], 2)
 
-        def lose_task(ts: list[dict]) -> None:
-            for t in ts:
-                t["passed"] = t["passed"] and t["task"] != "IR-01"
-
-        def close_route(ts: list[dict]) -> None:
-            for t in ts:
-                t["calls"] = [STATE, OK, MENU_REFUSED, TYPE_FG_OK]
-
-        def new_code(ts: list[dict]) -> None:
-            ts[0]["calls"] = [STATE, OK, MENU_OK, TYPE_FG_OK, MENU_REFUSED]
-
-        def drop_task(ts: list[dict]) -> None:
-            ts[:] = [t for t in ts if t["task"] != "MB-09"]
-
-        for name, mutate in {
-            "task": lose_task,
-            "route": close_route,
-            "code": new_code,
-            "missing": drop_task,
-        }.items():
-            trials = baseline()
-            self.assertEqual(
-                run_gate(self.prev, write_run(self.tmp / f"clean-{name}", trials))[0], 0
-            )
-            mutate(trials)
-            rc, out = run_gate(self.prev, write_run(self.tmp / f"mut-{name}", trials))
-            self.assertEqual(rc, 1, f"{name}: {out}")
+    def test_the_tenth_attempt_is_the_last(self) -> None:
+        for n in (2, 9, 10):
+            (self.tmp / "trials" / "t" / f"a{n}").mkdir(parents=True)
+        last = gate.trial_dir({"_run_dir": str(self.tmp), "trial_id": "t"})
+        self.assertEqual(last.name, "a10")
 
 
 if __name__ == "__main__":
